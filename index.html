@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#4d2cc3">
+  <meta name="theme-color" content="#101326">
   <title>목소리 더비 · 교실 팀 경주</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=arena">
   <script defer src="./vendor/qrcode.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.98.0/dist/umd/supabase.min.js"></script>
   <script defer src="./config.js"></script>
-  <script defer src="./app.js"></script>
+  <script defer src="./app.js?v=arena"></script>
 </head>
 <body>
   <header class="top">
@@ -22,12 +22,13 @@
     <section id="landing" class="landing">
       <div class="hero">
         <div class="intro">
-          <h1>응원하고,<br><em>질주하자!</em></h1>
-          <p>친구들과 한 팀이 되어 우리 말을 결승선까지 달리게 하세요.</p>
+          <h1>목소리<br><em>더비</em></h1>
+          <p>팀의 응원이 커지는 순간, 질주가 시작됩니다.</p>
           <div class="entry-actions">
             <button type="button" class="primary" id="create">교사용 방 만들기</button>
             <button type="button" class="white" id="demo">연습 경기</button>
           </div>
+          <p id="connection-note" class="connection-note" role="status" hidden></p>
         </div>
         <div class="mascot" aria-hidden="true"><span class="mascot-fallback">🐎</span><img src="./mascot.png" alt=""></div>
       </div>
@@ -42,22 +43,36 @@
 
     <section id="host" hidden>
       <div class="section-head">
-        <div><p class="eyebrow" id="board-mode">교사용 경기 화면</p><h1>목소리 더비 경기장</h1></div>
-        <span class="chip" id="phase" role="status">참가 대기</span>
+        <div><p class="eyebrow" id="board-mode">교사용 경기 화면</p><h1>더비 아레나</h1></div>
+        <div class="broadcast-buttons">
+          <button id="sound" type="button" class="quiet" aria-pressed="false">효과음 켜기</button>
+          <button id="fullscreen" type="button" class="quiet" hidden>전체화면</button>
+        </div>
       </div>
       <div class="host-grid">
-        <section class="card stadium" aria-label="경주 트랙">
-          <div class="track-head"><strong>200m 팀 경주</strong><span id="head-count">0명 참가</span></div>
+        <section class="card stadium" id="stadium" aria-label="경주 트랙">
+          <div class="track-head">
+            <div><span class="chip" id="phase" role="status">참가 대기</span><strong>200m 더비</strong></div>
+            <span id="head-count">0명 참가</span>
+          </div>
+          <div class="broadcast" aria-label="경기 중계">
+            <div><span>지금 선두</span><strong id="leader">대기 중</strong></div>
+            <div><span>선두 남은 거리</span><strong id="leader-distance">200m</strong></div>
+            <div><span>경기 시간</span><strong id="race-clock">0.0초</strong></div>
+          </div>
           <div class="track">
-            <div id="lanes"></div><div class="finish-line" aria-hidden="true"></div>
+            <div class="arena-sky" aria-hidden="true"></div>
+            <div class="lane-space"><div id="lanes"></div><div class="finish-line" aria-hidden="true"></div></div>
             <div class="countdown" id="countdown" hidden aria-hidden="true"></div>
           </div>
           <div class="track-foot" aria-hidden="true"><span>출발선</span><span>결승선</span></div>
+          <p id="race-call" class="race-call" role="status">학생들이 준비되면 출발하세요.</p>
           <ol id="podium" class="podium" hidden></ol>
           <div class="board-actions">
             <button id="start" class="primary" type="button">출발!</button>
             <button id="reset" class="quiet" type="button" hidden>다음 경기</button>
           </div>
+          <div id="demo-controls" class="demo-controls" hidden></div>
         </section>
         <div class="host-side">
           <section id="invite" class="card invite">
@@ -85,13 +100,15 @@
       </form>
       <section id="controller" class="card student-card" hidden>
         <div class="student-meta"><strong id="my-name"></strong><span class="chip" id="my-phase" role="status">출발 대기</span></div>
+        <div class="cheer-horse" aria-hidden="true"><img src="./mascot.png" alt=""></div>
         <div class="cheer-meter">
           <div><label for="volume">내 응원 힘</label><output id="volume-text">0%</output></div>
           <meter id="volume" min="0" max="1" value="0"></meter>
         </div>
-        <button type="button" class="primary" id="mic">마이크 켜기</button>
-        <label class="sensitivity" for="sensitivity">마이크 감도 <input type="range" id="sensitivity" min="0" max="100" value="60"></label>
-        <button type="button" class="secondary" id="tap">눌러서 응원하기</button>
+        <button type="button" class="primary" id="tap">⚡ 응원하기</button>
+        <div class="mic-settings"><button type="button" class="secondary" id="mic">마이크 켜기</button>
+          <label class="sensitivity" for="sensitivity">감도 <input type="range" id="sensitivity" min="0" max="100" value="60"></label>
+        </div>
         <p id="student-hint" role="status">마이크에 말하거나 응원 버튼을 반복해서 눌러 주세요.</p>
         <div class="student-progress"><span id="my-progress-label"></span><progress id="my-progress" max="200" value="0"></progress></div>
       </section>

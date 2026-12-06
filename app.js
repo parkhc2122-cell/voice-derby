@@ -2,10 +2,10 @@
 
 const $ = id => document.getElementById(id);
 const byTeam = [
-  { name: "번개", color: "#6241bf", wash: "#ebe2ff" },
-  { name: "바람", color: "#08776c", wash: "#cff4e8" },
-  { name: "샛별", color: "#a54418", wash: "#ffe7c2" },
-  { name: "구름", color: "#ad3771", wash: "#ffe1f3" },
+  { name: "번개", color: "#d5f87a", wash: "#344337" },
+  { name: "바람", color: "#8feae1", wash: "#27444b" },
+  { name: "샛별", color: "#ffbd70", wash: "#553a32" },
+  { name: "구름", color: "#eea4f6", wash: "#493454" },
 ];
 const ROOM_PATTERN = /^[A-F0-9]{8}$/;
 const settings = window.DERBY_CONFIG;
@@ -18,6 +18,7 @@ const state = {
   watchTimer: null, startPending: false, ticking: false, sending: false, connected: false,
   demoTaps: [0,0,0,0], lastDemo: null, mic: null, micPending: null, power: 0, tap: 0,
   lastSample: performance.now(), lastPulse: 0, notices: "",
+  audio: null, sound: false, lastCue: "", previousLeader: -1, leadChangeAt: -Infinity, currentRound: null,
 };
 
 function node(tag, className, text) {
@@ -25,6 +26,10 @@ function node(tag, className, text) {
   if (className) result.className = className;
   if (text !== undefined) result.textContent = text;
   return result;
+}
+
+function showText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
 }
 
 function colorize(container, team) {
@@ -85,7 +90,13 @@ function selectView(view) {
 }
 
 function setupNeeded() {
-  notice("실시간 방은 Supabase 연결 후 열 수 있어요. 연습 경기는 바로 시작할 수 있습니다.");
+  const message = "실시간 방을 열려면 Supabase 프로젝트 연결이 필요해요. 지금은 연습 경기를 열 수 있습니다.";
+  if (state.view === "landing") {
+    $("connection-note").textContent = message;
+    $("connection-note").hidden = false;
+  } else {
+    notice(message);
+  }
 }
 
 function roomUrl(code) {
@@ -112,8 +123,13 @@ const trackViews = byTeam.map((team, index) => {
   colorize(lane, team);
   const runner = node("div", "runner");
   const name = node("strong", "", team.name);
-  runner.append(name, node("span", "horse-picture", "🏇"));
-  runner.lastElementChild.setAttribute("aria-hidden", "true");
+  const horse = node("span", "horse-picture");
+  horse.setAttribute("aria-hidden", "true");
+  const image = node("img");
+  image.src = "./mascot.png";
+  image.alt = "";
+  horse.append(image);
+  runner.append(name, horse);
   lane.append(node("span", "lane-badge", index + 1), runner);
   $("lanes").append(lane);
   const row = node("div", "team");
@@ -126,8 +142,9 @@ const trackViews = byTeam.map((team, index) => {
   const count = node("span", "", "0명");
   const boost = node("button", "secondary", "응원");
   boost.type = "button";
-  boost.hidden = true;
+  colorize(boost, team);
   boost.addEventListener("click", () => { state.demoTaps[index] = Math.min(1, state.demoTaps[index] + .28); });
+  $("demo-controls").append(boost);
   const progress = node("progress");
   progress.max = 1;
   progress.value = 0;
@@ -147,6 +164,79 @@ function position(results, seconds) {
   return results.findIndex(entry => Math.abs(entry.seconds - seconds) < .005) + 1;
 }
 
+function soundCue(cue) {
+  if (!state.sound || state.audio?.state !== "running") return;
+  const notes = cue === "done" ? [392, 523, 659, 784] : cue === "launch" ? [698, 932] : cue === "stretch" ? [440, 554] : [330];
+  const context = state.audio;
+  notes.forEach((frequency, index) => {
+    const start = context.currentTime + index * .1;
+    const oscillator = context.createOscillator();
+    const envelope = context.createGain();
+    oscillator.type = "triangle";
+    oscillator.frequency.value = frequency;
+    envelope.gain.setValueAtTime(.001, start);
+    envelope.gain.exponentialRampToValueAtTime(.065, start + .025);
+    envelope.gain.exponentialRampToValueAtTime(.001, start + .15);
+    oscillator.connect(envelope).connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(start + .16);
+  });
+}
+
+function renderBroadcast(room, seconds, results, countdown) {
+  const active = room.counts.map((count, index) => count > 0 ? index : -1).filter(index => index >= 0);
+  const racers = active.sort((a,b) => (room.finish[a] ?? Infinity) - (room.finish[b] ?? Infinity) ||
+    room.distance[b] - room.distance[a] || a - b);
+  const first = racers[0];
+  const started = room.phase !== "lobby" && countdown <= 0;
+  const left = started ? Math.ceil(200 - (room.distance[first] ?? 0)) : 200;
+  const racing = room.phase === "race";
+  const sprint = racing && started && left <= 50;
+  const done = room.phase === "done";
+  if (state.currentRound !== room.round || room.phase === "lobby") {
+    state.currentRound = room.round;
+    state.previousLeader = -1;
+    state.leadChangeAt = -Infinity;
+    state.lastCue = "";
+  }
+  const changedLead = started && racing && state.previousLeader !== -1 && first !== state.previousLeader;
+  if (changedLead) state.leadChangeAt = seconds;
+  let headline = state.view === "demo" ? "응원 버튼을 연타해 원하는 말을 가속하세요." : "학생들이 준비되면 출발하세요.";
+  let cue = "";
+  if (countdown > 0) {
+    headline = "출발 게이트가 열립니다.";
+    cue = `count-${countdown}`;
+  } else if (done) {
+    const winner = results[0];
+    const tied = winner && results[1] && position(results, results[1].seconds) === 1;
+    headline = winner ? tied ? "사진 판정 끝, 공동 우승!" : `${room.names[winner.index]} 우승!` : "경기 종료";
+    cue = "done";
+  } else if (racing && seconds < .7) {
+    headline = "출발!";
+    cue = "launch";
+  } else if (sprint) {
+    headline = left === 0 ? "선두 결승 통과! 나머지 팀이 달리고 있어요." :
+      seconds - state.leadChangeAt < 1.35 ? `막판 추월! ${room.names[first]} 선두` :
+      racers.length > 1 && room.distance[first] - room.distance[racers[1]] < 7 ? "막판 접전! 결승까지 50m 안쪽" : "마지막 50m! 끝까지 응원하세요.";
+    cue = "stretch";
+  } else if (racing) {
+    headline = seconds - state.leadChangeAt < 1.35 ? `${room.names[first]} 추월! 선두 교체` : `${room.names[first]} 선두 질주 중`;
+  }
+  if (started) state.previousLeader = first;
+  if (cue && cue !== state.lastCue) {
+    soundCue(cue);
+    state.lastCue = cue;
+  }
+  showText($("leader"), started && first !== undefined ? room.names[first] : "대기 중");
+  showText($("leader-distance"), `${left}m`);
+  showText($("race-clock"), `${seconds.toFixed(1)}초`);
+  showText($("race-call"), headline);
+  $("stadium").classList.toggle("final-stretch", sprint);
+  $("stadium").classList.toggle("race-over", done);
+  document.querySelector(".host-grid").classList.toggle("racing", racing || done);
+  trackViews.forEach((view, index) => view.runner.classList.toggle("leading", started && first === index));
+}
+
 function render() {
   const r = state.room;
   if (!r) return;
@@ -161,9 +251,14 @@ function render() {
   const enough = r.counts.filter(count => count > 0).length >= 2;
   const results = order(r);
   $("head-count").textContent = demo ? "응원 버튼으로 가속" : `${total}명 참가`;
-  $("phase").textContent = r.phase === "done" ? "결승 도착" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기";
-  $("countdown").hidden = countdown <= 0;
-  if (countdown > 0) $("countdown").textContent = countdown;
+  showText($("phase"), r.phase === "done" ? "결승 도착" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기");
+  const raceStart = Date.parse(r.starts_at);
+  const seconds = r.phase === "done" && results.length ? results.at(-1).seconds :
+    Number.isFinite(raceStart) ? Math.max(0,(Date.now() - raceStart) / 1000) : 0;
+  const launching = r.phase === "race" && countdown <= 0 && seconds < .63;
+  $("countdown").hidden = countdown <= 0 && !launching;
+  $("countdown").classList.toggle("launch", launching);
+  if (countdown > 0 || launching) showText($("countdown"), launching ? "GO!" : String(countdown));
   $("lanes").classList.toggle("running", r.phase === "race" && countdown <= 0);
   $("start").disabled = r.phase !== "lobby" || !enough || state.startPending;
   $("start").hidden = r.phase !== "lobby";
@@ -171,16 +266,18 @@ function render() {
   $("reset").textContent = r.phase === "done" ? "다음 경기" : "경기 중단";
   $("reset").disabled = state.startPending;
   $("host-hint").textContent = demo ? "각 팀의 응원 버튼을 여러 번 눌러 보세요." : enough ? "학생들이 준비되면 출발하세요." : "2팀 이상 참가하면 출발할 수 있어요.";
+  $("demo-controls").hidden = !demo || r.phase === "done";
+  renderBroadcast(r, seconds, results, countdown);
   trackViews.forEach((view, index) => {
     view.lane.classList.toggle("empty", r.counts[index] === 0);
     view.runner.classList.toggle("finished", r.finish[index] !== null || r.counts[index] === 0);
     view.runner.style.setProperty("--position", r.distance[index] / 200);
+    view.runner.style.setProperty("--speed", r.power[index]);
     view.name.textContent = r.phase === "lobby" ? view.input.value.trim() || r.names[index] : r.names[index];
     view.input.disabled = r.phase !== "lobby";
     view.count.textContent = `${r.counts[index]}명`;
     view.count.hidden = demo;
-    view.boost.hidden = !demo;
-    if (demo && !view.boost.isConnected) view.row.insertBefore(view.boost, view.progress);
+    showText(view.boost, `${r.names[index]} 응원`);
     view.progress.value = r.power[index];
   });
   if (r.phase === "done" && $("podium").hidden) {
@@ -209,7 +306,7 @@ function renderStudent(r, countdown) {
   let phase = "출발 대기";
   if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : "응원 시작!";
   if (r.phase === "done") phase = `경기 종료 · ${position(order(r), r.finish[index])}위`;
-  $("my-phase").textContent = phase;
+  showText($("my-phase"), phase);
   $("mic").disabled = r.phase === "done";
   $("tap").disabled = r.phase === "done";
 }
@@ -261,6 +358,8 @@ async function createRoom() {
   if (!database) return setupNeeded();
   const button = $("create");
   button.disabled = true;
+  button.textContent = "방 여는 중…";
+  $("connection-note").hidden = true;
   try {
     state.hostKey = keyFor("voice-derby-host");
     state.room = await rpc("create", { p_secret: state.hostKey });
@@ -270,9 +369,11 @@ async function createRoom() {
     watchRoom(state.room.code);
     render();
   } catch (error) {
-    notice(messageFor(error));
+    $("connection-note").textContent = messageFor(error);
+    $("connection-note").hidden = false;
   } finally {
     button.disabled = false;
+    button.textContent = "교사용 방 만들기";
   }
 }
 
@@ -335,6 +436,7 @@ function makeDemo() {
     power: [0,0,0,0], distance: [0,0,0,0], finish: [null,null,null,null],
   };
   state.demoTaps.fill(0);
+  state.lastCue = "";
   render();
 }
 
@@ -344,7 +446,7 @@ function runDemo(now, dt) {
   const elapsed = Math.max(0, (now - Date.parse(r.starts_at)) / 1000);
   state.demoTaps.forEach((tap, index) => {
     state.demoTaps[index] = Math.max(0, tap - dt * .68);
-    r.power[index] = Math.max(state.demoTaps[index], .16 + .11 * Math.sin(elapsed * 1.3 + index * 2));
+    r.power[index] = Math.max(state.demoTaps[index], .24 + .21 * Math.sin(elapsed * (1.15 + index * .04) + index * 2));
     if (r.finish[index] !== null) return;
     const speed = 8 + 14 * r.power[index];
     const remaining = 200 - r.distance[index];
@@ -422,6 +524,7 @@ function sample() {
   state.power += (target - state.power) * (1 - Math.exp(-dt * (target > state.power ? 15 : 6)));
   $("volume").value = state.power;
   $("volume-text").textContent = `${Math.round(state.power * 100)}%`;
+  $("controller").classList.toggle("cheering", state.power > .2);
   const room = state.room;
   if (room.phase !== "race" || Date.parse(room.starts_at) > Date.now() || state.sending || now - state.lastPulse < 380) return;
   state.sending = true;
@@ -454,6 +557,28 @@ setInterval(async () => {
 
 $("create").addEventListener("click", createRoom);
 $("demo").addEventListener("click", makeDemo);
+$("sound").addEventListener("click", async () => {
+  state.sound = !state.sound;
+  if (state.sound) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    try {
+      if (!Context) throw new Error("Unusable audio");
+      state.audio ||= new Context();
+      await state.audio.resume();
+      soundCue("launch");
+    } catch {
+      state.sound = false;
+    }
+  }
+  $("sound").setAttribute("aria-pressed", String(state.sound));
+  $("sound").textContent = state.sound ? "효과음 끄기" : "효과음 켜기";
+});
+if (document.fullscreenEnabled) {
+  $("fullscreen").hidden = false;
+  $("fullscreen").addEventListener("click", () => {
+    void $("stadium").requestFullscreen().catch(() => notice("이 브라우저에서 전체화면으로 전환할 수 없어요."));
+  });
+}
 $("home").addEventListener("click", () => { location.href = new URL(location.pathname, location.href).href; });
 $("start").addEventListener("click", () => {
   if (state.view !== "demo") return void hostAction("start");
