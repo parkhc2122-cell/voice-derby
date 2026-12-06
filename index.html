@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101326">
   <title>질러야! 달린다!!</title>
-  <link rel="stylesheet" href="./style.css?v=mode-fix">
+  <link rel="stylesheet" href="./style.css?v=warmup">
   <script defer src="./vendor/qrcode.js"></script>
   <script defer src="./horse.js?v=1000m"></script>
-  <script defer src="./app.js?v=1000m"></script>
+  <script defer src="./app.js?v=warmup"></script>
 </head>
 <body>
   <header class="top">
@@ -34,6 +34,7 @@
           <legend>경기 방식</legend>
           <label><input type="radio" name="race-mode" value="solo" checked><span>개인전 <small>한 명당 말 한 마리</small></span></label>
           <label><input type="radio" name="race-mode" value="team"><span>팀전 <small>네 팀이 함께 경주</small></span></label>
+          <label class="warmup-option"><input type="radio" name="race-mode" value="warmup"><span>목풀기 팀전 <small>10초 연습 + 30초 본경기</small></span></label>
         </fieldset>
         <button type="button" class="primary" id="create">교사용 방 만들기</button>
         <p id="connection-note" class="connection-note" role="status" hidden></p>

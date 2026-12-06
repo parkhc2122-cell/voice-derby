@@ -20,6 +20,9 @@ const state = {
 const COURSE_METERS = 1000;
 const RACE_SECONDS = 150;
 const DEFAULT_MIC_HINT = "출발 전에 마이크를 켜고 목소리 게이지를 확인하세요.";
+const isActive = room => room.phase === "practice" || room.phase === "race";
+const isWarmup = room => room.mode === "warmup";
+const isTeam = room => room.mode === "team" || isWarmup(room);
 
 function node(tag, className, text) {
   const result = document.createElement(tag);
@@ -197,7 +200,7 @@ function syncLanes(room) {
     state.layout = room.mode;
   }
   for (let index = trackViews.length; index < room.names.length; index++) {
-    addLane(index, room.names[index], room.mode === "team");
+    addLane(index, room.names[index], isTeam(room));
   }
   $("track-scroll").classList.toggle("many-lanes", room.names.length > 6);
 }
@@ -211,7 +214,7 @@ function paint(now) {
   lastDraw = now;
   const r = state.room;
   if (!r) return;
-  const racing = r.phase === "race" && Date.parse(r.starts_at) <= Date.now();
+  const racing = isActive(r) && Date.parse(r.starts_at) <= Date.now();
   const draw = (view, index, power, skin) => {
     const moving = racing && !reducedMotion.matches && power > .025 && r.finish[index] === null;
     if (!moving && !view.moving && view.colorIndex === index && view.skin === skin) return;
@@ -232,7 +235,7 @@ requestAnimationFrame(paint);
 
 function order(room) {
   const sorted = room.finish.map((seconds, index) => ({
-    seconds, index, distance: Math.floor(room.distance[index] * 10) / 10,
+    seconds: isWarmup(room) ? null : seconds, index, distance: Math.floor(room.distance[index] * 10) / 10,
   })).filter(entry => room.counts[entry.index] > 0)
     .sort((a,b) => (a.seconds ?? Infinity) - (b.seconds ?? Infinity) || b.distance - a.distance || a.index - b.index);
   return sorted.map((entry, index) => {
@@ -243,19 +246,20 @@ function order(room) {
   });
 }
 
-function resultTime(entry) {
+function resultTime(entry, room) {
+  if (isWarmup(room)) return `${entry.distance.toFixed(1)}m`;
   return entry.seconds === null ? `미완주 · ${entry.distance.toFixed(1)}m` : `${entry.seconds.toFixed(2)}초`;
 }
 
 function showResults(room, results) {
-  const finishes = results.filter(entry => entry.seconds !== null && entry.rank <= 3);
+  const finishes = results.filter(entry => entry.rank <= 3 && (isWarmup(room) ? entry.distance > 0 : entry.seconds !== null));
   $("medals").replaceChildren(...finishes.map(entry => {
     const medal = node("li", `medal medal-${entry.rank}`);
     colorize(medal, styleFor(entry.index));
     const icon = node("span", "medal-icon", ["🥇", "🥈", "🥉"][entry.rank - 1]);
     icon.setAttribute("aria-hidden", "true");
     medal.append(icon, node("span", "medal-rank", `${entry.rank}위`),
-      node("strong", "", room.names[entry.index]), node("span", "medal-time", resultTime(entry)));
+      node("strong", "", room.names[entry.index]), node("span", "medal-time", resultTime(entry, room)));
     return medal;
   }));
   $("medals").hidden = finishes.length === 0;
@@ -263,7 +267,7 @@ function showResults(room, results) {
     const row = node("tr");
     colorize(row, styleFor(entry.index));
     row.append(node("td", "place", `${entry.rank}위`), node("th", "rank-name", room.names[entry.index]),
-      node("td", "record", resultTime(entry)));
+      node("td", "record", resultTime(entry, room)));
     row.children[1].scope = "row";
     return row;
   }));
@@ -277,8 +281,10 @@ function renderBroadcast(room, seconds, results, countdown) {
   const started = room.phase !== "lobby" && countdown <= 0;
   const course = room.distance_m ?? COURSE_METERS;
   const left = started ? Math.ceil(course - (room.distance[first] ?? 0)) : course;
-  const racing = room.phase === "race";
-  const sprint = racing && started && left <= 100;
+  const racing = isActive(room);
+  const warmup = isWarmup(room);
+  const practice = room.phase === "practice";
+  const sprint = racing && started && (warmup ? !practice && seconds >= room.limit - 5 : left <= 100);
   const done = room.phase === "done";
   if (state.currentRound !== room.round || room.phase === "lobby") {
     state.currentRound = room.round;
@@ -289,11 +295,19 @@ function renderBroadcast(room, seconds, results, countdown) {
   if (changedLead) state.leadChangeAt = seconds;
   let headline = state.view === "demo" ? "마이크를 켜고, 출발하면 목소리로 달려 보세요." : "학생들이 마이크를 켜면 출발하세요.";
   if (countdown > 0) {
-    headline = "출발 게이트가 열립니다.";
+    headline = warmup ? practice ? "편하게 목소리를 낼 준비를 해요." : "연습 끝! 말이 출발선으로 돌아왔어요." : "출발 게이트가 열립니다.";
   } else if (done) {
     const winner = results[0];
     const tied = results[1]?.rank === 1 && results[1]?.seconds !== null;
-    headline = winner?.seconds != null ? tied ? "사진 판정 끝, 공동 우승!" : `${room.names[winner.index]} 우승!` : "시간 종료 · 완주한 말이 없어요.";
+    if (warmup) {
+      headline = winner?.distance > 0 ? results[1]?.rank === 1 ? "목풀기 완료! 공동 우승" : `목풀기 완료! ${room.names[winner.index]} 팀 우승` : "목풀기 경기 종료";
+    } else {
+      headline = winner?.seconds != null ? tied ? "사진 판정 끝, 공동 우승!" : `${room.names[winner.index]} 우승!` : "시간 종료 · 완주한 말이 없어요.";
+    }
+  } else if (practice) {
+    headline = "마이크 가까이에서 편하게 ‘아—’라고 해보세요.";
+  } else if (warmup && racing) {
+    headline = sprint ? "마지막 5초! 함께 구호를 말해요." : "우리 팀 구호를 함께 말해요!";
   } else if (racing && seconds < .7) {
     headline = "출발!";
   } else if (sprint) {
@@ -319,31 +333,33 @@ function render() {
   const r = state.room;
   if (!r) return;
   const demo = state.view === "demo";
-  const countdown = r.phase === "race" ? Math.ceil((Date.parse(r.starts_at) - Date.now()) / 1000) : 0;
+  const countdown = isActive(r) ? Math.ceil((Date.parse(r.starts_at) - Date.now()) / 1000) : 0;
   if (state.view === "student") {
     renderStudent(r, countdown);
     return;
   }
   syncLanes(r);
-  const team = r.mode === "team";
-  $("board-mode").textContent = demo ? "마이크 연습" : team ? "팀전 · 교사용 경기 화면" : "개인전 · 교사용 경기 화면";
+  const team = isTeam(r);
+  const warmup = isWarmup(r);
+  $("board-mode").textContent = demo ? "마이크 연습" : warmup ? "목풀기 팀전 · 교사용 경기 화면" : team ? "팀전 · 교사용 경기 화면" : "개인전 · 교사용 경기 화면";
   const total = r.counts.reduce((sum, count) => sum + count, 0);
   const enough = demo ? !!state.mic : r.counts.filter(count => count > 0).length >= 2;
   const results = order(r);
-  showText($("course-length"), `${lengthLabel(r.distance_m ?? COURSE_METERS)} 더비`);
+  showText($("course-length"), warmup ? r.phase === "practice" ? "10초 연습" : r.phase === "lobby" ? "10초 연습 + 30초 팀전" : "30초 팀전" : `${lengthLabel(r.distance_m ?? COURSE_METERS)} 더비`);
   $("head-count").textContent = demo ? "목소리로 가속" : `${total}명 참가`;
-  showText($("phase"), r.phase === "done" ? "경기 종료" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기");
+  showText($("phase"), r.phase === "done" ? "경기 종료" : countdown > 0 ? "출발 준비" : r.phase === "practice" ? "연습 중" : r.phase === "race" ? "경주 중" : "참가 대기");
   const raceStart = Date.parse(r.starts_at);
   const endedAt = Date.parse(r.ended_at);
   const seconds = r.phase === "done" && Number.isFinite(endedAt) ? Math.max(0, (endedAt - raceStart) / 1000) :
     Number.isFinite(raceStart) ? Math.max(0,(Date.now() - raceStart) / 1000) : 0;
-  const launching = r.phase === "race" && countdown <= 0 && seconds < .63;
+  const launching = isActive(r) && countdown <= 0 && seconds < .63;
   $("countdown").hidden = countdown <= 0 && !launching;
   $("countdown").classList.toggle("launch", launching);
   if (countdown > 0 || launching) showText($("countdown"), launching ? "GO!" : String(countdown));
-  $("lanes").classList.toggle("running", r.phase === "race" && countdown <= 0);
+  $("lanes").classList.toggle("running", isActive(r) && countdown <= 0);
   $("start").disabled = r.phase !== "lobby" || !enough || state.startPending;
   $("start").hidden = r.phase !== "lobby";
+  showText($("start"), warmup ? "10초 연습 시작" : "출발!");
   $("reset").hidden = r.phase === "lobby";
   $("reset").textContent = r.phase === "done" ? "다음 경기" : "경기 중단";
   $("reset").disabled = state.startPending;
@@ -367,8 +383,9 @@ function render() {
 
 function renderStudent(r, countdown) {
   const player = state.player;
-  const team = r.mode === "team";
-  showText($("student-mode"), team ? "팀전" : "개인전");
+  const team = isTeam(r);
+  const warmup = isWarmup(r);
+  showText($("student-mode"), warmup ? "목풀기 팀전" : team ? "팀전" : "개인전");
   $("horse-pick-hint").hidden = !team;
   $("join").disabled = r.phase !== "lobby";
   $("join-notice").textContent = r.phase === "lobby" ?
@@ -384,10 +401,11 @@ function renderStudent(r, countdown) {
   $("my-progress").max = course;
   $("my-progress").value = myDistance;
   let phase = "출발 대기";
-  if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : "응원 시작!";
+  if (r.phase === "practice") phase = countdown > 0 ? `${countdown}초 후 연습` : "연습 · 편하게 ‘아—’";
+  if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : warmup ? "본경기 · 팀 구호 말하기" : "응원 시작!";
   if (r.phase === "done") {
     const result = order(r).find(entry => entry.index === index);
-    phase = result ? `${result.rank}위 · ${resultTime(result)}` : "경기 종료";
+    phase = result ? `${result.rank}위 · ${resultTime(result, r)}` : "경기 종료";
   }
   showText($("my-phase"), phase);
   $("mic").disabled = r.phase === "done";
@@ -410,11 +428,9 @@ async function requestRoom(url, options) {
 function applyRoom(room) {
   if (!room || room.code !== state.room?.code || Number(room.revision) <= Number(state.room.revision)) return;
   room.finish = room.finish.map(value => value !== null && Number.isFinite(Number(value)) ? Number(value) : null);
-  const oldPhase = state.room.phase;
+  const wasActive = isActive(state.room);
   state.room = room;
-  if (oldPhase !== room.phase && room.phase !== "race") {
-    if (room.phase === "done" || oldPhase === "race") stopMic();
-  }
+  if (wasActive && !isActive(room)) stopMic();
   render();
 }
 
@@ -428,13 +444,13 @@ function watchRoom(code) {
   const refresh = async () => {
     if (state.room?.code !== code) return;
     try {
-      if ((state.view === "host" && state.room.phase === "race") || (state.view === "student" && state.sending)) return;
+      if ((state.view === "host" && isActive(state.room)) || (state.view === "student" && state.sending)) return;
       applyRoom(await fetchRoom(code));
       if (state.notices === "연결이 끊겼어요. 다시 연결하는 중입니다.") notice("");
     } catch (error) {
       notice(error.message === "ROOM_MISSING" ? messageFor(error) : "연결이 끊겼어요. 다시 연결하는 중입니다.");
     } finally {
-      state.watchTimer = setTimeout(refresh, state.room.phase === "race" ? 900 : 1450);
+      state.watchTimer = setTimeout(refresh, isActive(state.room) ? 900 : 1450);
     }
   };
   state.watchTimer = setTimeout(refresh, 400);
@@ -506,7 +522,7 @@ async function hostAction(action) {
   try {
     notice("");
     const params = { p_code: state.room.code, p_secret: state.hostKey, p_action: action };
-    if (action === "start" && state.room.mode === "team") {
+    if (action === "start" && isTeam(state.room)) {
       params.p_names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
     }
     applyRoom(await rpc("host", params));
@@ -641,7 +657,7 @@ function sample() {
   $("volume").value = state.power;
   $("volume-text").textContent = `${Math.round(state.power * 100)}%`;
   const room = state.room;
-  if (state.view === "demo" || room.phase !== "race" || Date.parse(room.starts_at) > Date.now() || state.sending) return;
+  if (state.view === "demo" || !isActive(room) || Date.parse(room.starts_at) > Date.now() || state.sending) return;
   const power = state.power;
   const goesSilent = !power && state.lastSentPower > 0;
   if (now - state.lastPulse < (goesSilent ? 230 : 900)) return;
@@ -665,8 +681,8 @@ setInterval(async () => {
     render();
     return;
   }
-  if (r.phase === "race") render();
-  if (state.view !== "host" || r.phase !== "race" || state.ticking || state.startPending ||
+  if (isActive(r)) render();
+  if (state.view !== "host" || !isActive(r) || state.ticking || state.startPending ||
       performance.now() - state.lastTick < 850) return;
   state.ticking = true;
   state.lastTick = performance.now();

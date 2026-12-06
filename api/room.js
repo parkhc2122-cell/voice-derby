@@ -9,15 +9,37 @@ const NAMES = ["번개", "바람", "샛별", "구름"];
 const SKINS = new Set(["classic", "mint", "berry", "gold", "sky", "cherry", "peach", "night", "snow", "forest", "cocoa", "lemon"]);
 const COURSE_METERS = 1000;
 const RACE_SECONDS = 150;
+const PRACTICE_SECONDS = 10;
+const WARMUP_SECONDS = 30;
 const MAX_PLAYERS = 48;
 const slots = (length, value = 0) => Array(length).fill(value);
 const modeOf = room => room.mode ?? "team";
+const isWarmup = room => room.mode === "warmup";
+const isActive = room => room.phase === "practice" || room.phase === "race";
 const hash = key => createHash("sha256").update(key).digest("hex");
 const file = code => `voice-derby/rooms/${code}.json`;
 const inputFile = (room, playerId) => `voice-derby/inputs/${room.code}/${playerId}.json`;
 const asIso = time => time == null ? null : new Date(time).toISOString();
 const raceDistance = room => room.distanceM ?? (room.phase === "lobby" ? COURSE_METERS : 200);
 const raceLimit = room => room.limit ?? (room.phase === "lobby" ? RACE_SECONDS : 45);
+
+function setStage(room, phase, now) {
+  room.phase = phase;
+  room.distance.fill(0);
+  room.power.fill(0);
+  room.finish.fill(null);
+  room.endedAt = null;
+  if (isWarmup(room)) {
+    room.limit = phase === "practice" ? PRACTICE_SECONDS : WARMUP_SECONDS;
+    room.distanceM = 24 * room.limit;
+  } else {
+    room.limit = RACE_SECONDS;
+    room.distanceM = COURSE_METERS;
+  }
+  room.startsAt = phase === "lobby" ? null : now + 3000;
+  room.tickAt = room.startsAt;
+  if (phase !== "lobby") room.round++;
+}
 
 function reject(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -62,20 +84,21 @@ function getKey({ p_secret }) {
 async function create(body) {
   const host = getKey(body);
   const mode = body.p_mode ?? "team";
-  if (!["team", "solo"].includes(mode)) reject(400, "INVALID_MODE");
+  if (!["team", "solo", "warmup"].includes(mode)) reject(400, "INVALID_MODE");
   if (CODE.test(body.p_code ?? "")) {
     const previous = await read(file(body.p_code));
     if (live(previous) && previous.data.host === host && modeOf(previous.data) === mode) return publicRoom(previous.data);
   }
   for (let attempt = 0; attempt < 4; attempt++) {
     const code = randomBytes(4).toString("hex").toUpperCase();
-    const names = mode === "team" ? [...NAMES] : [];
+    const names = mode === "solo" ? [] : [...NAMES];
     const room = {
       code, host, mode, createdAt: Date.now(), phase: "lobby", round: 0, revision: 0, names,
       counts: slots(names.length), distance: slots(names.length), power: slots(names.length),
       finish: slots(names.length, null), skins: slots(names.length, null),
       startsAt: null, tickAt: null, endedAt: null, distanceM: COURSE_METERS, limit: RACE_SECONDS, players: {},
     };
+    setStage(room, "lobby", Date.now());
     try {
       await write(file(code), room);
       return publicRoom(room);
@@ -117,7 +140,7 @@ async function pulse(room, key, body) {
   const player = room.players[key];
   if (!player) reject(403, "INVALID_PLAYER");
   const stamp = Date.now();
-  if (room.phase !== "race" || room.round !== body.p_round || room.startsAt > stamp ||
+  if (!isActive(room) || room.round !== body.p_round || room.startsAt > stamp ||
       stamp >= room.startsAt + raceLimit(room) * 1000) return publicRoom(room);
   const power = Number.isFinite(body.p_power) ? Math.max(0, Math.min(1, body.p_power)) : 0;
   await write(inputFile(room, player.id), { stamp, power, round: room.round }, { allowOverwrite: true });
@@ -125,9 +148,13 @@ async function pulse(room, key, body) {
 }
 
 async function tick(room, now) {
-  if (room.phase !== "race" || now - room.tickAt < 650) return false;
+  if (!isActive(room) || now - room.tickAt < 650) return false;
   const distance = raceDistance(room);
   const deadline = room.startsAt + raceLimit(room) * 1000;
+  if (room.phase === "practice" && now >= deadline) {
+    setStage(room, "race", now);
+    return true;
+  }
   const updateAt = Math.min(now, deadline);
   // Each student writes their own signal, so simultaneous cheering never contends for the room file.
   const players = Object.values(room.players).filter(player => room.finish[player.team - 1] === null);
@@ -154,10 +181,10 @@ async function tick(room, now) {
   }
   room.tickAt = updateAt;
   const allFinished = room.counts.every((count, index) => !count || room.finish[index] !== null);
-  if (allFinished || now >= deadline) {
+  if ((!isWarmup(room) && allFinished) || now >= deadline) {
     room.phase = "done";
     room.power.fill(0);
-    room.endedAt = allFinished ? room.startsAt + Math.max(...room.finish.filter(Number.isFinite)) * 1000 : deadline;
+    room.endedAt = !isWarmup(room) && allFinished ? room.startsAt + Math.max(...room.finish.filter(Number.isFinite)) * 1000 : deadline;
   }
   return true;
 }
@@ -169,27 +196,14 @@ async function hostAction(room, key, body) {
   let changed = false;
   if (action === "start" && room.phase === "lobby") {
     if (room.counts.filter(count => count > 0).length < 2) reject(409, "NEED_TEAMS");
-    if (modeOf(room) === "team") {
+    if (modeOf(room) !== "solo") {
       if (!Array.isArray(body.p_names) || body.p_names.length !== 4) reject(400, "INVALID_NAMES");
       room.names = body.p_names.map(name);
     }
-    room.phase = "race";
-    room.distanceM = COURSE_METERS;
-    room.limit = RACE_SECONDS;
-    room.round++;
-    room.startsAt = now + 3000;
-    room.tickAt = room.startsAt;
+    setStage(room, isWarmup(room) ? "practice" : "race", now);
     changed = true;
   } else if (action === "reset") {
-    room.phase = "lobby";
-    room.distanceM = COURSE_METERS;
-    room.limit = RACE_SECONDS;
-    room.startsAt = null;
-    room.tickAt = null;
-    room.endedAt = null;
-    room.distance = slots(room.names.length);
-    room.power = slots(room.names.length);
-    room.finish = slots(room.names.length, null);
+    setStage(room, "lobby", now);
     changed = true;
   } else if (action === "tick") {
     changed = await tick(room, now);

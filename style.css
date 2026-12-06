@@ -59,6 +59,7 @@ h1, h2 { letter-spacing: -.065em; }
 .mode-picker label { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; min-height: 46px; padding: 6px 8px 7px; border: 1px solid #7682a8; border-radius: 9px; background: #141c32de; cursor: pointer; }
 .mode-picker input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--lime); }
 .mode-picker label:has(:checked) { border-color: var(--lime); background: #314329; }
+.mode-picker .warmup-option { grid-column: 1 / -1; }
 .mode-picker small { display: block; margin-top: 2px; color: #e2eadf; font-size: .76rem; font-weight: 500; }
 .mascot { position: relative; display: grid; place-items: center; aspect-ratio: 1; min-width: 0; }
 .mascot::before { content: ""; position: absolute; inset: 19%; border-radius: 50%; border: 2px solid #b6ffe28a; background: radial-gradient(#9fdbff51,#fff0); box-shadow: 0 0 34px #bfffba66; }
