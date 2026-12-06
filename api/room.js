@@ -6,12 +6,14 @@ const MAX_AGE = 8 * 60 * 60 * 1000;
 const CODE = /^[A-F0-9]{8}$/;
 const SECRET = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAMES = ["번개", "바람", "샛별", "구름"];
-const zero = () => [0, 0, 0, 0];
-const blankFinish = () => [null, null, null, null];
+const RACE_SECONDS = 45;
+const MAX_PLAYERS = 48;
+const slots = (length, value = 0) => Array(length).fill(value);
+const modeOf = room => room.mode ?? "team";
 const hash = key => createHash("sha256").update(key).digest("hex");
 const file = code => `voice-derby/rooms/${code}.json`;
 const inputFile = (room, playerId) => `voice-derby/inputs/${room.code}/${playerId}.json`;
-const asIso = time => time === null ? null : new Date(time).toISOString();
+const asIso = time => time == null ? null : new Date(time).toISOString();
 
 function reject(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -34,9 +36,9 @@ function live(entry) {
 
 function publicRoom(room) {
   return {
-    code: room.code, phase: room.phase, round: room.round, revision: room.revision,
+    code: room.code, mode: modeOf(room), phase: room.phase, round: room.round, revision: room.revision,
     names: room.names, counts: room.counts, distance: room.distance, power: room.power, finish: room.finish,
-    starts_at: asIso(room.startsAt), tick_at: asIso(room.tickAt),
+    starts_at: asIso(room.startsAt), tick_at: asIso(room.tickAt), ended_at: asIso(room.endedAt), limit: RACE_SECONDS,
   };
 }
 
@@ -53,16 +55,19 @@ function getKey({ p_secret }) {
 
 async function create(body) {
   const host = getKey(body);
+  const mode = body.p_mode ?? "team";
+  if (!["team", "solo"].includes(mode)) reject(400, "INVALID_MODE");
   if (CODE.test(body.p_code ?? "")) {
     const previous = await read(file(body.p_code));
-    if (live(previous) && previous.data.host === host) return publicRoom(previous.data);
+    if (live(previous) && previous.data.host === host && modeOf(previous.data) === mode) return publicRoom(previous.data);
   }
   for (let attempt = 0; attempt < 4; attempt++) {
     const code = randomBytes(4).toString("hex").toUpperCase();
+    const names = mode === "team" ? [...NAMES] : [];
     const room = {
-      code, host, createdAt: Date.now(), phase: "lobby", round: 0, revision: 0,
-      names: NAMES, counts: zero(), distance: zero(), power: zero(), finish: blankFinish(),
-      startsAt: null, tickAt: null, players: {},
+      code, host, mode, createdAt: Date.now(), phase: "lobby", round: 0, revision: 0, names,
+      counts: slots(names.length), distance: slots(names.length), power: slots(names.length),
+      finish: slots(names.length, null), startsAt: null, tickAt: null, endedAt: null, players: {},
     };
     try {
       await write(file(code), room);
@@ -82,8 +87,16 @@ function join(room, key, body) {
   if (Object.values(room.players).some(player => player.nickname.toLowerCase() === nickname.toLowerCase())) {
     reject(409, "NAME_IN_USE");
   }
-  const index = room.counts.indexOf(Math.min(...room.counts));
-  if (room.counts[index] >= 12) reject(409, "ROOM_FULL");
+  if (Object.keys(room.players).length >= MAX_PLAYERS) reject(409, "ROOM_FULL");
+  const individual = modeOf(room) === "solo";
+  const index = individual ? room.names.length : room.counts.indexOf(Math.min(...room.counts));
+  if (individual) {
+    room.names.push(nickname);
+    room.counts.push(0);
+    room.distance.push(0);
+    room.power.push(0);
+    room.finish.push(null);
+  }
   const team = index + 1;
   room.players[key] = { nickname, team, id: randomBytes(8).toString("hex") };
   room.counts[index]++;
@@ -94,7 +107,8 @@ async function pulse(room, key, body) {
   const player = room.players[key];
   if (!player) reject(403, "INVALID_PLAYER");
   const stamp = Date.now();
-  if (room.phase !== "race" || room.round !== body.p_round || room.startsAt > stamp) return publicRoom(room);
+  if (room.phase !== "race" || room.round !== body.p_round || room.startsAt > stamp ||
+      stamp >= room.startsAt + RACE_SECONDS * 1000) return publicRoom(room);
   const power = Number.isFinite(body.p_power) ? Math.max(0, Math.min(1, body.p_power)) : 0;
   await write(inputFile(room, player.id), { stamp, power, round: room.round }, { allowOverwrite: true });
   return publicRoom(room);
@@ -102,20 +116,22 @@ async function pulse(room, key, body) {
 
 async function tick(room, now) {
   if (room.phase !== "race" || now - room.tickAt < 650) return false;
+  const deadline = room.startsAt + RACE_SECONDS * 1000;
+  const updateAt = Math.min(now, deadline);
   // Each student writes their own signal, so simultaneous cheering never contends for the room file.
   const players = Object.values(room.players).filter(player => room.finish[player.team - 1] === null);
   const inputs = await Promise.all(players.map(async player => [player.team - 1, await read(inputFile(room, player.id))]));
-  const totals = zero();
+  const totals = slots(room.names.length);
   for (const [index, entry] of inputs) {
     const signal = entry?.data;
-    if (signal?.round === room.round && signal.stamp >= now - 3000) totals[index] += signal.power;
+    if (signal?.round === room.round && signal.stamp >= now - 1900 && signal.stamp <= deadline) totals[index] += signal.power;
   }
-  const dt = Math.min(2.5, (now - room.tickAt) / 1000);
-  const elapsed = (now - room.startsAt) / 1000 - dt;
-  for (let index = 0; index < 4; index++) {
+  const dt = Math.max(0, Math.min(1.8, (updateAt - room.tickAt) / 1000));
+  const elapsed = (updateAt - room.startsAt) / 1000 - dt;
+  for (let index = 0; index < room.names.length; index++) {
     if (!room.counts[index] || room.finish[index] !== null) continue;
     room.power[index] = totals[index] / room.counts[index];
-    const speed = 8 + 14 * room.power[index];
+    const speed = 24 * room.power[index] ** .85;
     const left = 200 - room.distance[index];
     if (speed * dt >= left) {
       room.finish[index] = elapsed + left / speed;
@@ -125,8 +141,13 @@ async function tick(room, now) {
       room.distance[index] += speed * dt;
     }
   }
-  room.tickAt = now;
-  if (room.counts.every((count, index) => !count || room.finish[index] !== null)) room.phase = "done";
+  room.tickAt = updateAt;
+  const allFinished = room.counts.every((count, index) => !count || room.finish[index] !== null);
+  if (allFinished || now >= deadline) {
+    room.phase = "done";
+    room.power.fill(0);
+    room.endedAt = allFinished ? room.startsAt + Math.max(...room.finish.filter(Number.isFinite)) * 1000 : deadline;
+  }
   return true;
 }
 
@@ -137,8 +158,10 @@ async function hostAction(room, key, body) {
   let changed = false;
   if (action === "start" && room.phase === "lobby") {
     if (room.counts.filter(count => count > 0).length < 2) reject(409, "NEED_TEAMS");
-    if (!Array.isArray(body.p_names) || body.p_names.length !== 4) reject(400, "INVALID_NAMES");
-    room.names = body.p_names.map(name);
+    if (modeOf(room) === "team") {
+      if (!Array.isArray(body.p_names) || body.p_names.length !== 4) reject(400, "INVALID_NAMES");
+      room.names = body.p_names.map(name);
+    }
     room.phase = "race";
     room.round++;
     room.startsAt = now + 3000;
@@ -148,9 +171,10 @@ async function hostAction(room, key, body) {
     room.phase = "lobby";
     room.startsAt = null;
     room.tickAt = null;
-    room.distance = zero();
-    room.power = zero();
-    room.finish = blankFinish();
+    room.endedAt = null;
+    room.distance = slots(room.names.length);
+    room.power = slots(room.names.length);
+    room.finish = slots(room.names.length, null);
     changed = true;
   } else if (action === "tick") {
     changed = await tick(room, now);

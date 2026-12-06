@@ -13,10 +13,12 @@ const apiUrl = new URL("/api/room", location.hostname.endsWith(".github.io") || 
 const state = {
   view: "landing", room: null, hostKey: null, player: null, peerKey: null,
   watchTimer: null, startPending: false, ticking: false, sending: false,
-  demoTaps: [0,0,0,0], lastDemo: null, mic: null, micPending: null, power: 0, tap: 0,
+  lastDemo: null, mic: null, micPending: null, power: 0,
   lastSample: performance.now(), lastPulse: 0, lastTick: 0, lastSentPower: 0, notices: "",
-  audio: null, sound: false, lastCue: "", previousLeader: -1, leadChangeAt: -Infinity, currentRound: null,
+  previousLeader: -1, leadChangeAt: -Infinity, currentRound: null,
 };
+const RACE_SECONDS = 45;
+const DEFAULT_MIC_HINT = "출발 전에 마이크를 켜고 목소리 게이지를 확인하세요.";
 
 function node(tag, className, text) {
   const result = document.createElement(tag);
@@ -67,7 +69,7 @@ function messageFor(error) {
     INVALID_NAMES: "출전마 별명을 1~14자로 입력해 주세요.",
     INVALID_HOST: "이 방을 만든 브라우저에서 경기를 진행해 주세요.",
     ROOM_BUSY: "여러 요청이 동시에 들어왔어요. 다시 시도해 주세요.",
-    NEED_TEAMS: "2팀 이상 참가하면 출발할 수 있어요.",
+    NEED_TEAMS: "두 명 이상 참가하면 출발할 수 있어요.",
     WAIT_NEXT_RACE: "경주 중이에요. 선생님이 다음 경기를 열면 참가할 수 있어요.",
     ROOM_FULL: "이 방은 최대 48명까지 참가할 수 있어요.",
   };
@@ -84,6 +86,8 @@ function selectView(view) {
   $("student").hidden = view !== "student";
   $("home").hidden = view === "landing";
   $("invite").hidden = view === "demo";
+  $("practice-input").hidden = view !== "demo";
+  if (view === "demo") $("practice-input").append($("voice-controls"));
   notice("");
 }
 
@@ -104,69 +108,134 @@ function showInvite(code) {
   $("invite-code").textContent = code;
 }
 
-const trackViews = byTeam.map((team, index) => {
+function styleFor(index) {
+  return byTeam[index % byTeam.length];
+}
+
+const trackViews = [];
+const studentHorse = { canvas: $("student-horse"), ctx: $("student-horse").getContext("2d"), phase: 0 };
+const visible = new WeakSet();
+const watcher = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting) visible.add(entry.target);
+    else visible.delete(entry.target);
+  }
+});
+
+function addLane(index, horseName, teamMode) {
+  const team = styleFor(index);
   const lane = node("div", "lane");
   colorize(lane, team);
   const runner = node("div", "runner");
-  const name = node("strong", "", team.name);
+  const name = node("strong", "", horseName);
   const horse = node("span", "horse-picture");
   horse.setAttribute("aria-hidden", "true");
-  const image = node("img");
-  image.src = "./mascot.png";
-  image.alt = "";
-  horse.append(image);
+  const canvas = node("canvas");
+  canvas.width = 200;
+  canvas.height = 116;
+  horse.append(canvas);
   runner.append(name, horse);
   lane.append(node("span", "lane-badge", index + 1), runner);
   $("lanes").append(lane);
   const row = node("div", "team");
   colorize(row, team);
-  const input = node("input");
-  input.value = team.name;
-  input.maxLength = 14;
-  input.setAttribute("aria-label", `${index + 1}팀 말 별명`);
-  input.addEventListener("input", () => { name.textContent = input.value.trim() || team.name; });
-  const count = node("span", "", "0명");
-  const boost = node("button", "secondary", "응원");
-  boost.type = "button";
-  colorize(boost, team);
-  boost.addEventListener("click", () => { state.demoTaps[index] = Math.min(1, state.demoTaps[index] + .28); });
-  $("demo-controls").append(boost);
-  const progress = node("progress");
-  progress.max = 1;
-  progress.value = 0;
-  progress.setAttribute("aria-label", `${index + 1}팀 응원 힘`);
-  row.append(input, count, progress);
-  $("teams").append(row);
-  return { lane, runner, name, input, count, row, boost, progress };
-});
+  const input = teamMode ? node("input") : null;
+  const count = node("span");
+  if (input) {
+    input.value = horseName;
+    input.maxLength = 14;
+    input.setAttribute("aria-label", `${index + 1}팀 말 별명`);
+    input.addEventListener("input", () => { name.textContent = input.value.trim() || horseName; });
+    row.append(input);
+  } else {
+    row.append(node("strong", "", horseName));
+  }
+  row.append(count);
+  if (state.view !== "demo") $("teams").append(row);
+  const ctx = canvas.getContext("2d");
+  drawDerbyHorse(ctx, team.color);
+  watcher.observe(canvas);
+  trackViews.push({ lane, runner, name, input, count, row, canvas, ctx, phase: 0 });
+}
+
+function syncLanes(room) {
+  if (room.mode !== state.layout) {
+    trackViews.forEach(view => watcher.unobserve(view.canvas));
+    $("lanes").replaceChildren();
+    $("teams").replaceChildren();
+    trackViews.length = 0;
+    state.layout = room.mode;
+  }
+  for (let index = trackViews.length; index < room.names.length; index++) {
+    addLane(index, room.names[index], room.mode === "team");
+  }
+  $("track-scroll").classList.toggle("many-lanes", room.names.length > 6);
+}
+
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let lastDraw = 0;
+function paint(now) {
+  requestAnimationFrame(paint);
+  if (now - lastDraw < 31) return;
+  const dt = Math.min(.12, (now - lastDraw) / 1000);
+  lastDraw = now;
+  const r = state.room;
+  if (!r) return;
+  const racing = r.phase === "race" && Date.parse(r.starts_at) <= Date.now();
+  const draw = (view, index, power) => {
+    const moving = racing && !reducedMotion.matches && power > .025 && r.finish[index] === null;
+    if (!moving && !view.moving && view.colorIndex === index) return;
+    view.moving = moving;
+    view.colorIndex = index;
+    view.phase += (7 + 12 * power) * dt;
+    drawDerbyHorse(view.ctx, styleFor(index).color, view.phase, moving);
+  };
+  if (state.view === "student" && state.player) {
+    const index = state.player.team - 1;
+    draw(studentHorse, index, state.power);
+  } else {
+    trackViews.forEach((view, index) => { if (visible.has(view.canvas)) draw(view, index, r.power[index]); });
+  }
+}
+requestAnimationFrame(paint);
 
 function order(room) {
-  return room.finish.map((seconds, index) => ({ seconds, index }))
-    .filter(entry => Number.isFinite(entry.seconds))
-    .sort((a, b) => a.seconds - b.seconds || a.index - b.index);
-}
-
-function position(results, seconds) {
-  return results.findIndex(entry => Math.abs(entry.seconds - seconds) < .005) + 1;
-}
-
-function soundCue(cue) {
-  if (!state.sound || state.audio?.state !== "running") return;
-  const notes = cue === "done" ? [392, 523, 659, 784] : cue === "launch" ? [698, 932] : cue === "stretch" ? [440, 554] : [330];
-  const context = state.audio;
-  notes.forEach((frequency, index) => {
-    const start = context.currentTime + index * .1;
-    const oscillator = context.createOscillator();
-    const envelope = context.createGain();
-    oscillator.type = "triangle";
-    oscillator.frequency.value = frequency;
-    envelope.gain.setValueAtTime(.001, start);
-    envelope.gain.exponentialRampToValueAtTime(.065, start + .025);
-    envelope.gain.exponentialRampToValueAtTime(.001, start + .15);
-    oscillator.connect(envelope).connect(context.destination);
-    oscillator.start(start);
-    oscillator.stop(start + .16);
+  const sorted = room.finish.map((seconds, index) => ({
+    seconds, index, distance: Math.floor(room.distance[index] * 10) / 10,
+  })).filter(entry => room.counts[entry.index] > 0)
+    .sort((a,b) => (a.seconds ?? Infinity) - (b.seconds ?? Infinity) || b.distance - a.distance || a.index - b.index);
+  return sorted.map((entry, index) => {
+    const rank = sorted.findIndex(other => entry.seconds === null
+      ? other.seconds === null && entry.distance === other.distance
+      : other.seconds !== null && entry.seconds.toFixed(2) === other.seconds.toFixed(2)) + 1;
+    return { ...entry, rank: rank || index + 1 };
   });
+}
+
+function resultTime(entry) {
+  return entry.seconds === null ? `미완주 · ${entry.distance.toFixed(1)}m` : `${entry.seconds.toFixed(2)}초`;
+}
+
+function showResults(room, results) {
+  const finishes = results.filter(entry => entry.seconds !== null && entry.rank <= 3);
+  $("medals").replaceChildren(...finishes.map(entry => {
+    const medal = node("li", `medal medal-${entry.rank}`);
+    colorize(medal, styleFor(entry.index));
+    const icon = node("span", "medal-icon", ["🥇", "🥈", "🥉"][entry.rank - 1]);
+    icon.setAttribute("aria-hidden", "true");
+    medal.append(icon, node("span", "medal-rank", `${entry.rank}위`),
+      node("strong", "", room.names[entry.index]), node("span", "medal-time", resultTime(entry)));
+    return medal;
+  }));
+  $("medals").hidden = finishes.length === 0;
+  $("ranking-rows").replaceChildren(...results.map(entry => {
+    const row = node("tr");
+    colorize(row, styleFor(entry.index));
+    row.append(node("td", "place", `${entry.rank}위`), node("th", "rank-name", room.names[entry.index]),
+      node("td", "record", resultTime(entry)));
+    row.children[1].scope = "row";
+    return row;
+  }));
 }
 
 function renderBroadcast(room, seconds, results, countdown) {
@@ -183,39 +252,30 @@ function renderBroadcast(room, seconds, results, countdown) {
     state.currentRound = room.round;
     state.previousLeader = -1;
     state.leadChangeAt = -Infinity;
-    state.lastCue = "";
   }
   const changedLead = started && racing && state.previousLeader !== -1 && first !== state.previousLeader;
   if (changedLead) state.leadChangeAt = seconds;
-  let headline = state.view === "demo" ? "응원 버튼을 연타해 원하는 말을 가속하세요." : "학생들이 준비되면 출발하세요.";
-  let cue = "";
+  let headline = state.view === "demo" ? "마이크를 켜고, 출발하면 목소리로 달려 보세요." : "학생들이 마이크를 켜면 출발하세요.";
   if (countdown > 0) {
     headline = "출발 게이트가 열립니다.";
-    cue = `count-${countdown}`;
   } else if (done) {
     const winner = results[0];
-    const tied = winner && results[1] && position(results, results[1].seconds) === 1;
-    headline = winner ? tied ? "사진 판정 끝, 공동 우승!" : `${room.names[winner.index]} 우승!` : "경기 종료";
-    cue = "done";
+    const tied = results[1]?.rank === 1 && results[1]?.seconds !== null;
+    headline = winner?.seconds != null ? tied ? "사진 판정 끝, 공동 우승!" : `${room.names[winner.index]} 우승!` : "시간 종료 · 완주한 말이 없어요.";
   } else if (racing && seconds < .7) {
     headline = "출발!";
-    cue = "launch";
   } else if (sprint) {
     headline = left === 0 ? "선두 결승 통과! 나머지 팀이 달리고 있어요." :
       seconds - state.leadChangeAt < 1.35 ? `막판 추월! ${room.names[first]} 선두` :
       racers.length > 1 && room.distance[first] - room.distance[racers[1]] < 7 ? "막판 접전! 결승까지 50m 안쪽" : "마지막 50m! 끝까지 응원하세요.";
-    cue = "stretch";
   } else if (racing) {
-    headline = seconds - state.leadChangeAt < 1.35 ? `${room.names[first]} 추월! 선두 교체` : `${room.names[first]} 선두 질주 중`;
+    headline = seconds - state.leadChangeAt < 1.35 ? `${room.names[first]} 추월! 선두 교체` :
+      room.power.some(power => power > 0) ? `${room.names[first]} 선두 질주 중` : "마이크에 목소리를 내면 말이 달려요.";
   }
   if (started) state.previousLeader = first;
-  if (cue && cue !== state.lastCue) {
-    soundCue(cue);
-    state.lastCue = cue;
-  }
-  showText($("leader"), started && first !== undefined ? room.names[first] : "대기 중");
+  showText($("leader"), started && first !== undefined && left < 200 ? room.names[first] : "대기 중");
   showText($("leader-distance"), `${left}m`);
-  showText($("race-clock"), `${seconds.toFixed(1)}초`);
+  showText($("race-clock"), `${Math.max(0, (room.limit ?? RACE_SECONDS) - seconds).toFixed(1)}초`);
   showText($("race-call"), headline);
   $("stadium").classList.toggle("final-stretch", sprint);
   $("stadium").classList.toggle("race-over", done);
@@ -232,14 +292,17 @@ function render() {
     renderStudent(r, countdown);
     return;
   }
-  $("board-mode").textContent = demo ? "연습 경기" : "교사용 경기 화면";
+  syncLanes(r);
+  const team = r.mode === "team";
+  $("board-mode").textContent = demo ? "마이크 연습" : team ? "팀전 · 교사용 경기 화면" : "개인전 · 교사용 경기 화면";
   const total = r.counts.reduce((sum, count) => sum + count, 0);
-  const enough = r.counts.filter(count => count > 0).length >= 2;
+  const enough = demo ? !!state.mic : r.counts.filter(count => count > 0).length >= 2;
   const results = order(r);
-  $("head-count").textContent = demo ? "응원 버튼으로 가속" : `${total}명 참가`;
-  showText($("phase"), r.phase === "done" ? "결승 도착" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기");
+  $("head-count").textContent = demo ? "목소리로 가속" : `${total}명 참가`;
+  showText($("phase"), r.phase === "done" ? "경기 종료" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기");
   const raceStart = Date.parse(r.starts_at);
-  const seconds = r.phase === "done" && results.length ? results.at(-1).seconds :
+  const endedAt = Date.parse(r.ended_at);
+  const seconds = r.phase === "done" && Number.isFinite(endedAt) ? Math.max(0, (endedAt - raceStart) / 1000) :
     Number.isFinite(raceStart) ? Math.max(0,(Date.now() - raceStart) / 1000) : 0;
   const launching = r.phase === "race" && countdown <= 0 && seconds < .63;
   $("countdown").hidden = countdown <= 0 && !launching;
@@ -251,50 +314,47 @@ function render() {
   $("reset").hidden = r.phase === "lobby";
   $("reset").textContent = r.phase === "done" ? "다음 경기" : "경기 중단";
   $("reset").disabled = state.startPending;
-  $("host-hint").textContent = demo ? "각 팀의 응원 버튼을 여러 번 눌러 보세요." : enough ? "학생들이 준비되면 출발하세요." : "2팀 이상 참가하면 출발할 수 있어요.";
-  $("demo-controls").hidden = !demo || r.phase === "done";
+  $("roster-title").textContent = team ? "출전 팀" : "출전 명단";
+  $("host-hint").textContent = enough ? "학생들이 준비되면 출발하세요." : team ? "2팀 이상 참가하면 출발할 수 있어요." : "2명 이상 참가하면 출발할 수 있어요.";
   renderBroadcast(r, seconds, results, countdown);
   trackViews.forEach((view, index) => {
     view.lane.classList.toggle("empty", r.counts[index] === 0);
     view.runner.classList.toggle("finished", r.finish[index] !== null || r.counts[index] === 0);
     view.runner.style.setProperty("--position", r.distance[index] / 200);
     view.runner.style.setProperty("--speed", r.power[index]);
-    view.name.textContent = r.phase === "lobby" ? view.input.value.trim() || r.names[index] : r.names[index];
-    view.input.disabled = r.phase !== "lobby";
-    view.count.textContent = `${r.counts[index]}명`;
-    view.count.hidden = demo;
-    showText(view.boost, `${r.names[index]} 응원`);
-    view.progress.value = r.power[index];
+    showText(view.name, r.phase === "lobby" && view.input ? view.input.value.trim() || r.names[index] : r.names[index]);
+    if (view.input) view.input.disabled = r.phase !== "lobby";
+    showText(view.count, team ? `${r.counts[index]}명` : `${index + 1}번`);
   });
-  if (r.phase === "done" && $("podium").hidden) {
-    $("podium").replaceChildren(...results.map(entry => {
-      const li = node("li");
-      colorize(li, byTeam[entry.index]);
-      li.append(node("span", "", `${position(results, entry.seconds)}위 ${r.names[entry.index]}`),
-        node("time", "", `${entry.seconds.toFixed(2)}초`));
-      return li;
-    }));
-  }
+  if (r.phase === "done" && $("podium").hidden) showResults(r, results);
   $("podium").hidden = r.phase !== "done";
+  $("track").hidden = $("track-foot").hidden = $("broadcast").hidden = r.phase === "done";
+  $("practice-input").hidden = !demo || r.phase === "done";
 }
 
 function renderStudent(r, countdown) {
   const player = state.player;
+  const team = r.mode === "team";
+  showText($("student-mode"), team ? "팀전" : "개인전");
   $("join").disabled = r.phase !== "lobby";
-  $("join-notice").textContent = r.phase === "lobby" ? "닉네임을 입력하면 팀이 자동으로 정해져요." : "선생님이 다음 경기를 열면 참가할 수 있어요.";
+  $("join-notice").textContent = r.phase === "lobby" ?
+    team ? "닉네임을 입력하면 팀이 자동으로 정해져요." : "닉네임을 입력하면 내 말이 출전해요." :
+    "선생님이 다음 경기를 열면 참가할 수 있어요.";
   if (!player) return;
   const index = player.team - 1;
   const myDistance = Math.floor(r.distance[index]);
-  $("student-title").textContent = `${r.names[index]} 팀`;
+  $("student-title").textContent = team ? `${r.names[index]} 팀` : `${r.names[index]}의 말`;
   $("my-name").textContent = player.nickname;
-  $("my-progress-label").textContent = `우리 말 ${myDistance} / 200m`;
+  $("my-progress-label").textContent = `${team ? "우리" : "내"} 말 ${myDistance} / 200m`;
   $("my-progress").value = myDistance;
   let phase = "출발 대기";
   if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : "응원 시작!";
-  if (r.phase === "done") phase = `경기 종료 · ${position(order(r), r.finish[index])}위`;
+  if (r.phase === "done") {
+    const result = order(r).find(entry => entry.index === index);
+    phase = result ? `${result.rank}위 · ${resultTime(result)}` : "경기 종료";
+  }
   showText($("my-phase"), phase);
   $("mic").disabled = r.phase === "done";
-  $("tap").disabled = r.phase === "done";
 }
 
 async function rpc(name, params) {
@@ -317,7 +377,6 @@ function applyRoom(room) {
   const oldPhase = state.room.phase;
   state.room = room;
   if (oldPhase !== room.phase && room.phase !== "race") {
-    state.tap = 0;
     if (room.phase === "done" || oldPhase === "race") stopMic();
   }
   render();
@@ -352,10 +411,11 @@ async function createRoom() {
   $("connection-note").hidden = true;
   try {
     state.hostKey = keyFor("voice-derby-host");
-    state.room = await rpc("create", { p_secret: state.hostKey, p_code: storage("get", "voice-derby-room") });
-    storage("set", "voice-derby-room", state.room.code);
+    const mode = document.querySelector('input[name="race-mode"]:checked').value;
+    const roomKey = `voice-derby-room-${mode}`;
+    state.room = await rpc("create", { p_secret: state.hostKey, p_code: storage("get", roomKey), p_mode: mode });
+    storage("set", roomKey, state.room.code);
     selectView("host");
-    trackViews.forEach((view, index) => { view.input.value = state.room.names[index]; });
     showInvite(state.room.code);
     watchRoom(state.room.code);
     render();
@@ -408,7 +468,9 @@ async function hostAction(action) {
   try {
     notice("");
     const params = { p_code: state.room.code, p_secret: state.hostKey, p_action: action };
-    if (action === "start") params.p_names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
+    if (action === "start" && state.room.mode === "team") {
+      params.p_names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
+    }
     applyRoom(await rpc("host", params));
   } catch (error) {
     notice(messageFor(error));
@@ -421,12 +483,10 @@ async function hostAction(action) {
 function makeDemo() {
   selectView("demo");
   state.room = {
-    code: "DEMO", phase: "lobby", round: 0, starts_at: null,
-    names: byTeam.map(team => team.name), counts: [1,1,1,1],
-    power: [0,0,0,0], distance: [0,0,0,0], finish: [null,null,null,null],
+    code: "DEMO", mode: "solo", phase: "lobby", round: 0, starts_at: null, limit: RACE_SECONDS,
+    names: ["내 말"], counts: [1], power: [0], distance: [0], finish: [null],
   };
-  state.demoTaps.fill(0);
-  state.lastCue = "";
+  $("mic").disabled = false;
   render();
 }
 
@@ -434,16 +494,17 @@ function runDemo(now, dt) {
   const r = state.room;
   if (r.phase !== "race" || Date.parse(r.starts_at) > now) return;
   const elapsed = Math.max(0, (now - Date.parse(r.starts_at)) / 1000);
-  state.demoTaps.forEach((tap, index) => {
-    state.demoTaps[index] = Math.max(0, tap - dt * .68);
-    r.power[index] = Math.max(state.demoTaps[index], .24 + .21 * Math.sin(elapsed * (1.15 + index * .04) + index * 2));
-    if (r.finish[index] !== null) return;
-    const speed = 8 + 14 * r.power[index];
-    const remaining = 200 - r.distance[index];
-    if (remaining <= speed * dt) r.finish[index] = Math.max(0, elapsed - dt + remaining / speed);
-    r.distance[index] = Math.min(200, r.distance[index] + speed * dt);
-  });
-  if (r.finish.every(value => value !== null)) r.phase = "done";
+  r.power[0] = state.power;
+  const speed = 24 * r.power[0] ** .85;
+  const remaining = 200 - r.distance[0];
+  if (speed * dt >= remaining) r.finish[0] = Math.max(0, elapsed - dt + remaining / speed);
+  r.distance[0] = Math.min(200, r.distance[0] + speed * dt);
+  if (r.finish[0] !== null || elapsed >= RACE_SECONDS) {
+    r.phase = "done";
+    r.power[0] = 0;
+    r.ended_at = new Date(Date.parse(r.starts_at) + 1000 * (r.finish[0] ?? RACE_SECONDS)).toISOString();
+    stopMic();
+  }
 }
 
 function halt(source) {
@@ -451,20 +512,24 @@ function halt(source) {
   if (source?.context && source.context.state !== "closed") void source.context.close().catch(() => {});
 }
 
-function stopMic(message = "마이크에 말하거나 응원 버튼을 반복해서 눌러 주세요.") {
+function stopMic(message = DEFAULT_MIC_HINT) {
   halt(state.mic);
   halt(state.micPending);
   state.mic = null;
   state.micPending = null;
+  state.power = 0;
   $("mic").textContent = "마이크 켜기";
   $("student-hint").textContent = message;
+  $("volume").value = 0;
+  showText($("volume-text"), "0%");
+  if (state.view === "demo") render();
 }
 
 async function toggleMic() {
   if (state.mic || state.micPending) return stopMic();
   const Context = window.AudioContext || window.webkitAudioContext;
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !Context) {
-    return stopMic("마이크를 사용할 수 없어요. 아래 응원 버튼으로 참가해 주세요.");
+    return stopMic("이 브라우저에서 마이크를 열 수 없어요. Chrome 또는 Safari에서 다시 열어 주세요.");
   }
   const request = {};
   state.micPending = request;
@@ -473,16 +538,25 @@ async function toggleMic() {
     request.context = new Context();
     const resume = request.context.resume().catch(() => {});
     request.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+      audio: { autoGainControl: false, noiseSuppression: true, echoCancellation: true },
     });
     await resume;
     if (state.micPending !== request) return halt(request);
     if (request.context.state !== "running") throw new Error("inactive microphone");
     const analyser = request.context.createAnalyser();
-    analyser.fftSize = 1024;
+    analyser.fftSize = 2048;
     const source = request.context.createMediaStreamSource(request.stream);
-    source.connect(analyser);
-    state.mic = { ...request, analyser, source, samples: new Float32Array(analyser.fftSize) };
+    const high = request.context.createBiquadFilter();
+    high.type = "highpass";
+    high.frequency.value = 115;
+    const low = request.context.createBiquadFilter();
+    low.type = "lowpass";
+    low.frequency.value = 3400;
+    source.connect(high).connect(low).connect(analyser);
+    state.mic = {
+      ...request, analyser, source, high, low, samples: new Float32Array(analyser.fftSize),
+      calibratedAt: performance.now() + 630, ambient: [], floor: .004,
+    };
     for (const track of request.stream.getAudioTracks()) {
       track.addEventListener("ended", () => {
         if (state.mic?.stream === request.stream) stopMic("마이크 연결이 끊겼어요. 다시 켜 주세요.");
@@ -490,9 +564,10 @@ async function toggleMic() {
     }
     state.micPending = null;
     $("mic").textContent = "마이크 끄기";
-    $("student-hint").textContent = "게이지가 너무 낮거나 높으면 감도를 조절해 보세요.";
+    $("student-hint").textContent = "주변 소리를 확인하는 중이에요. 잠깐 조용히 있어 주세요.";
+    if (state.view === "demo") render();
   } catch {
-    if (state.micPending === request) stopMic("마이크 권한을 확인하거나 응원 버튼을 눌러 주세요.");
+    if (state.micPending === request) stopMic("브라우저의 마이크 권한을 허용한 뒤 다시 켜 주세요.");
   }
 }
 
@@ -500,24 +575,38 @@ function sample() {
   const now = performance.now();
   const dt = Math.min(.3, (now - state.lastSample) / 1000);
   state.lastSample = now;
-  if (state.view !== "student" || !state.player) return;
+  if (state.view !== "demo" && (state.view !== "student" || !state.player)) return;
   let volume = 0;
   if (state.mic) {
-    const { analyser, samples } = state.mic;
+    const mic = state.mic;
+    const { analyser, samples } = mic;
     analyser.getFloatTimeDomainData(samples);
     let energy = 0;
     for (const value of samples) energy += value * value;
-    volume = clamp((Math.sqrt(energy / samples.length) - .003) * 6 * 2 ** (Number($("sensitivity").value) / 25));
+    const rms = Math.sqrt(energy / samples.length);
+    if (now < mic.calibratedAt) {
+      mic.ambient.push(rms);
+    } else {
+      if (mic.ambient.length) {
+        mic.ambient.sort((a,b) => a - b);
+        mic.floor = Math.max(.004, Math.min(.015, mic.ambient[Math.floor(mic.ambient.length / 3)] * 1.55));
+        mic.ambient.length = 0;
+        $("student-hint").textContent = "목소리를 내고 게이지가 올라가는지 확인하세요.";
+      }
+      const sensitivity = Number($("sensitivity").value);
+      const gain = 8 * 2 ** (sensitivity / 27);
+      volume = clamp((rms - mic.floor) * gain);
+    }
   }
-  state.tap = Math.max(0, state.tap - dt * .65);
-  const target = Math.max(volume, state.tap);
-  state.power += (target - state.power) * (1 - Math.exp(-dt * (target > state.power ? 15 : 6)));
+  state.power += (volume - state.power) * (1 - Math.exp(-dt * (volume > state.power ? 13 : 16)));
+  if (state.power < .035) state.power = 0;
   $("volume").value = state.power;
   $("volume-text").textContent = `${Math.round(state.power * 100)}%`;
-  $("controller").classList.toggle("cheering", state.power > .2);
   const room = state.room;
-  if (room.phase !== "race" || state.sending || now - state.lastPulse < 1250) return;
-  const power = state.power < .035 ? 0 : state.power;
+  if (state.view === "demo" || room.phase !== "race" || Date.parse(room.starts_at) > Date.now() || state.sending) return;
+  const power = state.power;
+  const goesSilent = !power && state.lastSentPower > 0;
+  if (now - state.lastPulse < (goesSilent ? 230 : 900)) return;
   if (!power && !state.lastSentPower) return;
   state.sending = true;
   state.lastPulse = now;
@@ -535,6 +624,8 @@ setInterval(async () => {
     const dt = Math.min(.35, Math.max(0, (now - (state.lastDemo ?? now)) / 1000));
     state.lastDemo = now;
     runDemo(now, dt);
+    render();
+    return;
   }
   if (r.phase === "race") render();
   if (state.view !== "host" || r.phase !== "race" || state.ticking || state.startPending ||
@@ -553,22 +644,6 @@ setInterval(async () => {
 
 $("create").addEventListener("click", createRoom);
 $("demo").addEventListener("click", makeDemo);
-$("sound").addEventListener("click", async () => {
-  state.sound = !state.sound;
-  if (state.sound) {
-    const Context = window.AudioContext || window.webkitAudioContext;
-    try {
-      if (!Context) throw new Error("Unusable audio");
-      state.audio ||= new Context();
-      await state.audio.resume();
-      soundCue("launch");
-    } catch {
-      state.sound = false;
-    }
-  }
-  $("sound").setAttribute("aria-pressed", String(state.sound));
-  $("sound").textContent = state.sound ? "효과음 끄기" : "효과음 켜기";
-});
 if (document.fullscreenEnabled) {
   $("fullscreen").hidden = false;
   $("fullscreen").addEventListener("click", () => {
@@ -579,7 +654,7 @@ $("home").addEventListener("click", () => { location.href = new URL(location.pat
 $("start").addEventListener("click", () => {
   if (state.view !== "demo") return void hostAction("start");
   state.room.phase = "race";
-  state.room.names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
+  state.room.round++;
   state.room.starts_at = new Date(Date.now() + 3000).toISOString();
   state.lastDemo = Date.now();
   render();
@@ -605,7 +680,6 @@ $("join-form").addEventListener("submit", event => {
   void joinStudent($("nickname").value);
 });
 $("mic").addEventListener("click", toggleMic);
-$("tap").addEventListener("click", () => { state.tap = Math.min(1, state.tap + .28); });
 window.addEventListener("pagehide", () => {
   stopMic();
   clearTimeout(state.watchTimer);
