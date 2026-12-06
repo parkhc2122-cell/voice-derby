@@ -17,7 +17,8 @@ const state = {
   lastSample: performance.now(), lastPulse: 0, lastTick: 0, lastSentPower: 0, notices: "",
   previousLeader: -1, leadChangeAt: -Infinity, currentRound: null,
 };
-const RACE_SECONDS = 45;
+const COURSE_METERS = 1000;
+const RACE_SECONDS = 150;
 const DEFAULT_MIC_HINT = "출발 전에 마이크를 켜고 목소리 게이지를 확인하세요.";
 
 function node(tag, className, text) {
@@ -114,6 +115,24 @@ function styleFor(index) {
 
 function pickedSkin() {
   return document.querySelector('input[name="horse-skin"]:checked').value;
+}
+
+function addSkinChoices() {
+  for (const [key, skin] of Object.entries(DERBY_SKINS)) {
+    const label = node("label");
+    label.style.setProperty("--swatch", skin.silk);
+    const input = node("input");
+    input.type = "radio";
+    input.name = "horse-skin";
+    input.value = key;
+    input.checked = key === "classic";
+    label.append(input, node("span", "", skin.name));
+    $("horse-swatches").append(label);
+  }
+}
+
+function lengthLabel(meters) {
+  return meters >= 1000 && meters % 1000 === 0 ? `${meters / 1000}km` : `${meters}m`;
 }
 
 function previewHorse() {
@@ -256,9 +275,10 @@ function renderBroadcast(room, seconds, results, countdown) {
     room.distance[b] - room.distance[a] || a - b);
   const first = racers[0];
   const started = room.phase !== "lobby" && countdown <= 0;
-  const left = started ? Math.ceil(200 - (room.distance[first] ?? 0)) : 200;
+  const course = room.distance_m ?? COURSE_METERS;
+  const left = started ? Math.ceil(course - (room.distance[first] ?? 0)) : course;
   const racing = room.phase === "race";
-  const sprint = racing && started && left <= 50;
+  const sprint = racing && started && left <= 100;
   const done = room.phase === "done";
   if (state.currentRound !== room.round || room.phase === "lobby") {
     state.currentRound = room.round;
@@ -279,14 +299,14 @@ function renderBroadcast(room, seconds, results, countdown) {
   } else if (sprint) {
     headline = left === 0 ? "선두 결승 통과! 나머지 팀이 달리고 있어요." :
       seconds - state.leadChangeAt < 1.35 ? `막판 추월! ${room.names[first]} 선두` :
-      racers.length > 1 && room.distance[first] - room.distance[racers[1]] < 7 ? "막판 접전! 결승까지 50m 안쪽" : "마지막 50m! 끝까지 응원하세요.";
+      racers.length > 1 && room.distance[first] - room.distance[racers[1]] < 7 ? "막판 접전! 결승까지 100m 안쪽" : "마지막 100m! 끝까지 응원하세요.";
   } else if (racing) {
     headline = seconds - state.leadChangeAt < 1.35 ? `${room.names[first]} 추월! 선두 교체` :
       room.power.some(power => power > 0) ? `${room.names[first]} 선두 질주 중` : "마이크에 목소리를 내면 말이 달려요.";
   }
   if (started) state.previousLeader = first;
-  showText($("leader"), started && first !== undefined && left < 200 ? room.names[first] : "대기 중");
-  showText($("leader-distance"), `${left}m`);
+  showText($("leader"), started && first !== undefined && left < course ? room.names[first] : "대기 중");
+  showText($("leader-distance"), lengthLabel(left));
   showText($("race-clock"), `${Math.max(0, (room.limit ?? RACE_SECONDS) - seconds).toFixed(1)}초`);
   showText($("race-call"), headline);
   $("stadium").classList.toggle("final-stretch", sprint);
@@ -310,6 +330,7 @@ function render() {
   const total = r.counts.reduce((sum, count) => sum + count, 0);
   const enough = demo ? !!state.mic : r.counts.filter(count => count > 0).length >= 2;
   const results = order(r);
+  showText($("course-length"), `${lengthLabel(r.distance_m ?? COURSE_METERS)} 더비`);
   $("head-count").textContent = demo ? "목소리로 가속" : `${total}명 참가`;
   showText($("phase"), r.phase === "done" ? "경기 종료" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기");
   const raceStart = Date.parse(r.starts_at);
@@ -332,7 +353,7 @@ function render() {
   trackViews.forEach((view, index) => {
     view.lane.classList.toggle("empty", r.counts[index] === 0);
     view.runner.classList.toggle("finished", r.finish[index] !== null || r.counts[index] === 0);
-    view.runner.style.setProperty("--position", r.distance[index] / 200);
+    view.runner.style.setProperty("--position", r.distance[index] / (r.distance_m ?? COURSE_METERS));
     view.runner.style.setProperty("--speed", r.power[index]);
     showText(view.name, r.phase === "lobby" && view.input ? view.input.value.trim() || r.names[index] : r.names[index]);
     if (view.input) view.input.disabled = r.phase !== "lobby";
@@ -358,7 +379,9 @@ function renderStudent(r, countdown) {
   const myDistance = Math.floor(r.distance[index]);
   $("student-title").textContent = team ? `${r.names[index]} 팀` : `${r.names[index]}의 말`;
   $("my-name").textContent = player.nickname;
-  $("my-progress-label").textContent = `${team ? "우리" : "내"} 말 ${myDistance} / 200m`;
+  const course = r.distance_m ?? COURSE_METERS;
+  $("my-progress-label").textContent = `${team ? "우리" : "내"} 말 ${myDistance}m / ${lengthLabel(course)}`;
+  $("my-progress").max = course;
   $("my-progress").value = myDistance;
   let phase = "출발 대기";
   if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : "응원 시작!";
@@ -498,7 +521,7 @@ async function hostAction(action) {
 function makeDemo() {
   selectView("demo");
   state.room = {
-    code: "DEMO", mode: "solo", phase: "lobby", round: 0, starts_at: null, limit: RACE_SECONDS,
+    code: "DEMO", mode: "solo", phase: "lobby", round: 0, starts_at: null, limit: RACE_SECONDS, distance_m: COURSE_METERS,
     names: ["내 말"], counts: [1], power: [0], distance: [0], finish: [null],
   };
   $("mic").disabled = false;
@@ -511,13 +534,13 @@ function runDemo(now, dt) {
   const elapsed = Math.max(0, (now - Date.parse(r.starts_at)) / 1000);
   r.power[0] = state.power;
   const speed = 24 * r.power[0] ** .85;
-  const remaining = 200 - r.distance[0];
+  const remaining = r.distance_m - r.distance[0];
   if (speed * dt >= remaining) r.finish[0] = Math.max(0, elapsed - dt + remaining / speed);
-  r.distance[0] = Math.min(200, r.distance[0] + speed * dt);
-  if (r.finish[0] !== null || elapsed >= RACE_SECONDS) {
+  r.distance[0] = Math.min(r.distance_m, r.distance[0] + speed * dt);
+  if (r.finish[0] !== null || elapsed >= r.limit) {
     r.phase = "done";
     r.power[0] = 0;
-    r.ended_at = new Date(Date.parse(r.starts_at) + 1000 * (r.finish[0] ?? RACE_SECONDS)).toISOString();
+    r.ended_at = new Date(Date.parse(r.starts_at) + 1000 * (r.finish[0] ?? r.limit)).toISOString();
     stopMic();
   }
 }
@@ -695,6 +718,7 @@ $("join-form").addEventListener("submit", event => {
   void joinStudent($("nickname").value);
 });
 $("horse-picker").addEventListener("change", previewHorse);
+addSkinChoices();
 previewHorse();
 $("mic").addEventListener("click", toggleMic);
 window.addEventListener("pagehide", () => {

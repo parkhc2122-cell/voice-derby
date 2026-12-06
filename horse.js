@@ -1,10 +1,18 @@
 "use strict";
 
 const DERBY_SKINS = Object.freeze({
-  classic: { label: "갈색 코트와 라임색 안장", coat: "#c77d47", shade: "#8b4d38", mane: "#392341", silk: "#d5f87a" },
-  mint: { label: "흰색 코트와 민트색 안장", coat: "#ede2d9", shade: "#a395a4", mane: "#43556c", silk: "#8feae1" },
-  berry: { label: "회보라색 코트와 베리색 안장", coat: "#a487c5", shade: "#695280", mane: "#422659", silk: "#eea4f6" },
-  gold: { label: "황금색 코트와 주황색 안장", coat: "#df9e57", shade: "#a76239", mane: "#593a33", silk: "#ffbd70" },
+  classic: { name: "번개", label: "갈색 코트와 라임색 안장", coat: "#c77d47", shade: "#8b4d38", mane: "#392341", silk: "#d5f87a" },
+  mint: { name: "민트", label: "흰색 코트와 민트색 안장", coat: "#ede2d9", shade: "#a395a4", mane: "#43556c", silk: "#8feae1" },
+  berry: { name: "베리", label: "회보라색 코트와 베리색 안장", coat: "#a487c5", shade: "#695280", mane: "#422659", silk: "#eea4f6" },
+  gold: { name: "골드", label: "황금색 코트와 주황색 안장", coat: "#df9e57", shade: "#a76239", mane: "#593a33", silk: "#ffbd70" },
+  sky: { name: "하늘", label: "하늘색 코트와 파란색 안장", coat: "#85bce5", shade: "#4977a3", mane: "#29477d", silk: "#79aaff" },
+  cherry: { name: "체리", label: "붉은 갈색 코트와 체리색 안장", coat: "#b75c61", shade: "#7e3b49", mane: "#4c2339", silk: "#ff8293" },
+  peach: { name: "복숭아", label: "복숭아색 코트와 분홍 안장", coat: "#ffc0a1", shade: "#b97864", mane: "#7f4654", silk: "#ff9bbd" },
+  night: { name: "밤하늘", label: "먹색 코트와 보라색 안장", coat: "#5d6283", shade: "#454463", mane: "#27243f", silk: "#c3a1ff" },
+  snow: { name: "설원", label: "눈빛 코트와 은색 안장", coat: "#f5f4fb", shade: "#b9c4d5", mane: "#6e7c9d", silk: "#e7ebff" },
+  forest: { name: "숲", label: "풀빛 코트와 초록색 안장", coat: "#a3bb89", shade: "#65865b", mane: "#365641", silk: "#94df8b" },
+  cocoa: { name: "코코아", label: "진갈색 코트와 크림색 안장", coat: "#93684e", shade: "#644437", mane: "#392c39", silk: "#efd1a4" },
+  lemon: { name: "레몬", label: "연노랑 코트와 노란색 안장", coat: "#f8d98d", shade: "#c79854", mane: "#8b613a", silk: "#ffed7a" },
 });
 
 function drawDerbyHorse(ctx, silk, phase = 0, moving = false, skin = null) {

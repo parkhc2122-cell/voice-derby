@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101326">
   <title>질러야! 달린다!!</title>
-  <link rel="stylesheet" href="./style.css?v=stable">
+  <link rel="stylesheet" href="./style.css?v=1000m">
   <script defer src="./vendor/qrcode.js"></script>
-  <script defer src="./horse.js?v=stable"></script>
-  <script defer src="./app.js?v=stable"></script>
+  <script defer src="./horse.js?v=1000m"></script>
+  <script defer src="./app.js?v=1000m"></script>
 </head>
 <body>
   <header class="top">
@@ -23,19 +23,21 @@
         <div class="intro">
           <h1>질러야! <br><em>달린다!!</em></h1>
           <p>목소리가 클수록 더 빠르게. 내 말이 결승선을 가장 먼저 통과할 수 있을까요?</p>
-          <fieldset class="mode-picker">
-            <legend>경기 방식</legend>
-            <label><input type="radio" name="race-mode" value="solo" checked><span>개인전 <small>한 명당 말 한 마리</small></span></label>
-            <label><input type="radio" name="race-mode" value="team"><span>팀전 <small>네 팀이 함께 경주</small></span></label>
-          </fieldset>
           <div class="entry-actions">
-            <button type="button" class="primary" id="create">교사용 방 만들기</button>
             <button type="button" class="white" id="demo">마이크 연습</button>
           </div>
-          <p id="connection-note" class="connection-note" role="status" hidden></p>
         </div>
         <div class="mascot" aria-hidden="true"><span class="mascot-fallback">🐎</span><img src="./mascot.png" alt=""></div>
       </div>
+      <section class="card room-setup" aria-label="교사용 방 만들기">
+        <fieldset class="mode-picker">
+          <legend>경기 방식</legend>
+          <label><input type="radio" name="race-mode" value="solo" checked><span>개인전 <small>한 명당 말 한 마리</small></span></label>
+          <label><input type="radio" name="race-mode" value="team"><span>팀전 <small>네 팀이 함께 경주</small></span></label>
+        </fieldset>
+        <button type="button" class="primary" id="create">교사용 방 만들기</button>
+        <p id="connection-note" class="connection-note" role="status" hidden></p>
+      </section>
       <form id="code-form" class="card enter-code">
         <label for="room-code">방 코드로 참가</label>
         <div class="inline-form">
@@ -55,13 +57,13 @@
       <div class="host-grid">
         <section class="card stadium" id="stadium" aria-label="경주 트랙">
           <div class="track-head">
-            <div><span class="chip" id="phase" role="status">참가 대기</span><strong>200m 더비</strong></div>
+            <div><span class="chip" id="phase" role="status">참가 대기</span><strong id="course-length">1km 더비</strong></div>
             <span id="head-count">0명 참가</span>
           </div>
           <div class="broadcast" id="broadcast" aria-label="경기 중계">
             <div><span>지금 선두</span><strong id="leader">대기 중</strong></div>
-            <div><span>선두 남은 거리</span><strong id="leader-distance">200m</strong></div>
-            <div><span>남은 시간</span><strong id="race-clock">45.0초</strong></div>
+            <div><span>선두 남은 거리</span><strong id="leader-distance">1km</strong></div>
+            <div><span>남은 시간</span><strong id="race-clock">150.0초</strong></div>
           </div>
           <div class="track" id="track">
             <div class="arena-sky" aria-hidden="true"></div>
@@ -109,12 +111,7 @@
         <fieldset id="horse-picker" class="horse-picker">
           <legend>내 말 꾸미기</legend>
           <canvas id="horse-preview" width="200" height="116" role="img" aria-label="갈색 코트와 라임색 안장 미리보기"></canvas>
-          <div class="horse-swatches">
-            <label style="--swatch:#d5f87a"><input type="radio" name="horse-skin" value="classic" checked><span>번개</span></label>
-            <label style="--swatch:#8feae1"><input type="radio" name="horse-skin" value="mint"><span>민트</span></label>
-            <label style="--swatch:#eea4f6"><input type="radio" name="horse-skin" value="berry"><span>베리</span></label>
-            <label style="--swatch:#ffbd70"><input type="radio" name="horse-skin" value="gold"><span>골드</span></label>
-          </div>
+          <div id="horse-swatches" class="horse-swatches"></div>
           <p id="horse-pick-hint" hidden>팀 경기장에는 팀에서 가장 먼저 참가한 학생이 고른 말이 출전해요.</p>
         </fieldset>
         <button id="join" class="primary" type="submit">게임 참가</button>
@@ -133,7 +130,7 @@
           </div>
           <p id="student-hint" role="status">출발 전에 마이크를 켜고 목소리 게이지를 확인하세요.</p>
         </div>
-        <div class="student-progress"><span id="my-progress-label"></span><progress id="my-progress" max="200" value="0"></progress></div>
+        <div class="student-progress"><span id="my-progress-label"></span><progress id="my-progress" max="1000" value="0"></progress></div>
       </section>
     </section>
     <p class="notice" id="notice" role="status" hidden></p>

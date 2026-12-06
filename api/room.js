@@ -6,8 +6,9 @@ const MAX_AGE = 8 * 60 * 60 * 1000;
 const CODE = /^[A-F0-9]{8}$/;
 const SECRET = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAMES = ["번개", "바람", "샛별", "구름"];
-const SKINS = new Set(["classic", "mint", "berry", "gold"]);
-const RACE_SECONDS = 45;
+const SKINS = new Set(["classic", "mint", "berry", "gold", "sky", "cherry", "peach", "night", "snow", "forest", "cocoa", "lemon"]);
+const COURSE_METERS = 1000;
+const RACE_SECONDS = 150;
 const MAX_PLAYERS = 48;
 const slots = (length, value = 0) => Array(length).fill(value);
 const modeOf = room => room.mode ?? "team";
@@ -15,6 +16,8 @@ const hash = key => createHash("sha256").update(key).digest("hex");
 const file = code => `voice-derby/rooms/${code}.json`;
 const inputFile = (room, playerId) => `voice-derby/inputs/${room.code}/${playerId}.json`;
 const asIso = time => time == null ? null : new Date(time).toISOString();
+const raceDistance = room => room.distanceM ?? (room.phase === "lobby" ? COURSE_METERS : 200);
+const raceLimit = room => room.limit ?? (room.phase === "lobby" ? RACE_SECONDS : 45);
 
 function reject(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -40,7 +43,8 @@ function publicRoom(room) {
     code: room.code, mode: modeOf(room), phase: room.phase, round: room.round, revision: room.revision,
     names: room.names, counts: room.counts, distance: room.distance, power: room.power, finish: room.finish,
     skins: room.skins ?? slots(room.names.length, null),
-    starts_at: asIso(room.startsAt), tick_at: asIso(room.tickAt), ended_at: asIso(room.endedAt), limit: RACE_SECONDS,
+    starts_at: asIso(room.startsAt), tick_at: asIso(room.tickAt), ended_at: asIso(room.endedAt),
+    distance_m: raceDistance(room), limit: raceLimit(room),
   };
 }
 
@@ -70,7 +74,7 @@ async function create(body) {
       code, host, mode, createdAt: Date.now(), phase: "lobby", round: 0, revision: 0, names,
       counts: slots(names.length), distance: slots(names.length), power: slots(names.length),
       finish: slots(names.length, null), skins: slots(names.length, null),
-      startsAt: null, tickAt: null, endedAt: null, players: {},
+      startsAt: null, tickAt: null, endedAt: null, distanceM: COURSE_METERS, limit: RACE_SECONDS, players: {},
     };
     try {
       await write(file(code), room);
@@ -114,7 +118,7 @@ async function pulse(room, key, body) {
   if (!player) reject(403, "INVALID_PLAYER");
   const stamp = Date.now();
   if (room.phase !== "race" || room.round !== body.p_round || room.startsAt > stamp ||
-      stamp >= room.startsAt + RACE_SECONDS * 1000) return publicRoom(room);
+      stamp >= room.startsAt + raceLimit(room) * 1000) return publicRoom(room);
   const power = Number.isFinite(body.p_power) ? Math.max(0, Math.min(1, body.p_power)) : 0;
   await write(inputFile(room, player.id), { stamp, power, round: room.round }, { allowOverwrite: true });
   return publicRoom(room);
@@ -122,7 +126,8 @@ async function pulse(room, key, body) {
 
 async function tick(room, now) {
   if (room.phase !== "race" || now - room.tickAt < 650) return false;
-  const deadline = room.startsAt + RACE_SECONDS * 1000;
+  const distance = raceDistance(room);
+  const deadline = room.startsAt + raceLimit(room) * 1000;
   const updateAt = Math.min(now, deadline);
   // Each student writes their own signal, so simultaneous cheering never contends for the room file.
   const players = Object.values(room.players).filter(player => room.finish[player.team - 1] === null);
@@ -138,10 +143,10 @@ async function tick(room, now) {
     if (!room.counts[index] || room.finish[index] !== null) continue;
     room.power[index] = totals[index] / room.counts[index];
     const speed = 24 * room.power[index] ** .85;
-    const left = 200 - room.distance[index];
+    const left = distance - room.distance[index];
     if (speed * dt >= left) {
       room.finish[index] = elapsed + left / speed;
-      room.distance[index] = 200;
+      room.distance[index] = distance;
       room.power[index] = 0;
     } else {
       room.distance[index] += speed * dt;
@@ -169,12 +174,16 @@ async function hostAction(room, key, body) {
       room.names = body.p_names.map(name);
     }
     room.phase = "race";
+    room.distanceM = COURSE_METERS;
+    room.limit = RACE_SECONDS;
     room.round++;
     room.startsAt = now + 3000;
     room.tickAt = room.startsAt;
     changed = true;
   } else if (action === "reset") {
     room.phase = "lobby";
+    room.distanceM = COURSE_METERS;
+    room.limit = RACE_SECONDS;
     room.startsAt = null;
     room.tickAt = null;
     room.endedAt = null;
