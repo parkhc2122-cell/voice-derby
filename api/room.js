@@ -6,6 +6,7 @@ const MAX_AGE = 8 * 60 * 60 * 1000;
 const CODE = /^[A-F0-9]{8}$/;
 const SECRET = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAMES = ["번개", "바람", "샛별", "구름"];
+const SKINS = new Set(["classic", "mint", "berry", "gold"]);
 const RACE_SECONDS = 45;
 const MAX_PLAYERS = 48;
 const slots = (length, value = 0) => Array(length).fill(value);
@@ -38,6 +39,7 @@ function publicRoom(room) {
   return {
     code: room.code, mode: modeOf(room), phase: room.phase, round: room.round, revision: room.revision,
     names: room.names, counts: room.counts, distance: room.distance, power: room.power, finish: room.finish,
+    skins: room.skins ?? slots(room.names.length, null),
     starts_at: asIso(room.startsAt), tick_at: asIso(room.tickAt), ended_at: asIso(room.endedAt), limit: RACE_SECONDS,
   };
 }
@@ -67,7 +69,8 @@ async function create(body) {
     const room = {
       code, host, mode, createdAt: Date.now(), phase: "lobby", round: 0, revision: 0, names,
       counts: slots(names.length), distance: slots(names.length), power: slots(names.length),
-      finish: slots(names.length, null), startsAt: null, tickAt: null, endedAt: null, players: {},
+      finish: slots(names.length, null), skins: slots(names.length, null),
+      startsAt: null, tickAt: null, endedAt: null, players: {},
     };
     try {
       await write(file(code), room);
@@ -81,7 +84,7 @@ async function create(body) {
 
 function join(room, key, body) {
   const known = room.players[key];
-  if (known) return { data: [{ nickname: known.nickname, team: known.team }], changed: false };
+  if (known) return { data: [{ nickname: known.nickname, team: known.team, skin: known.skin ?? null }], changed: false };
   if (room.phase !== "lobby") reject(409, "WAIT_NEXT_RACE");
   const nickname = name(body.p_nickname);
   if (Object.values(room.players).some(player => player.nickname.toLowerCase() === nickname.toLowerCase())) {
@@ -90,6 +93,8 @@ function join(room, key, body) {
   if (Object.keys(room.players).length >= MAX_PLAYERS) reject(409, "ROOM_FULL");
   const individual = modeOf(room) === "solo";
   const index = individual ? room.names.length : room.counts.indexOf(Math.min(...room.counts));
+  const skin = SKINS.has(body.p_skin) ? body.p_skin : null;
+  room.skins ??= slots(room.names.length, null);
   if (individual) {
     room.names.push(nickname);
     room.counts.push(0);
@@ -98,9 +103,10 @@ function join(room, key, body) {
     room.finish.push(null);
   }
   const team = index + 1;
-  room.players[key] = { nickname, team, id: randomBytes(8).toString("hex") };
+  room.players[key] = { nickname, team, skin, id: randomBytes(8).toString("hex") };
+  if (!room.counts[index]) room.skins[index] = skin;
   room.counts[index]++;
-  return { data: [{ nickname, team }], changed: true };
+  return { data: [{ nickname, team, skin }], changed: true };
 }
 
 async function pulse(room, key, body) {

@@ -1,13 +1,19 @@
 "use strict";
 
-function drawDerbyHorse(ctx, silk, phase = 0, moving = false) {
+const DERBY_SKINS = Object.freeze({
+  classic: { label: "갈색 코트와 라임색 안장", coat: "#c77d47", shade: "#8b4d38", mane: "#392341", silk: "#d5f87a" },
+  mint: { label: "흰색 코트와 민트색 안장", coat: "#ede2d9", shade: "#a395a4", mane: "#43556c", silk: "#8feae1" },
+  berry: { label: "회보라색 코트와 베리색 안장", coat: "#a487c5", shade: "#695280", mane: "#422659", silk: "#eea4f6" },
+  gold: { label: "황금색 코트와 주황색 안장", coat: "#df9e57", shade: "#a76239", mane: "#593a33", silk: "#ffbd70" },
+});
+
+function drawDerbyHorse(ctx, silk, phase = 0, moving = false, skin = null) {
   if (!ctx) return;
+  const appearance = Object.hasOwn(DERBY_SKINS, skin) ? DERBY_SKINS[skin] : null;
   const step = moving ? phase : 0;
   const bob = moving ? -Math.abs(Math.sin(step)) * 3 : 0;
   const outline = "#21172b";
-  const coat = "#c77d47";
-  const shade = "#8b4d38";
-  const mane = "#392341";
+  const { coat, shade, mane } = appearance ?? DERBY_SKINS.classic;
   ctx.clearRect(0, 0, 200, 116);
   ctx.save();
   ctx.scale(1.35, 1.25);
@@ -98,7 +104,7 @@ function drawDerbyHorse(ctx, silk, phase = 0, moving = false) {
   ctx.beginPath();
   ctx.ellipse(133, 36, 1.3, 1.8, -.3, 0, Math.PI * 2);
   ctx.fill();
-  shape(silk, p => {
+  shape(appearance?.silk ?? silk, p => {
     p.moveTo(52, 34); p.lineTo(82, 37); p.lineTo(78, 55); p.quadraticCurveTo(65, 59, 53, 53);
   });
   ctx.fillStyle = "#302333";

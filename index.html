@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101326">
-  <title>목소리 더비 · 개인전과 팀전</title>
-  <link rel="stylesheet" href="./style.css?v=voice">
+  <title>질러야! 달린다!!</title>
+  <link rel="stylesheet" href="./style.css?v=stable">
   <script defer src="./vendor/qrcode.js"></script>
-  <script defer src="./horse.js?v=voice"></script>
-  <script defer src="./app.js?v=voice"></script>
+  <script defer src="./horse.js?v=stable"></script>
+  <script defer src="./app.js?v=stable"></script>
 </head>
 <body>
   <header class="top">
     <div class="wrap top-inner">
-      <a class="brand" href="./"><span aria-hidden="true">⚑</span> 목소리 더비</a>
+      <a class="brand" href="./"><span aria-hidden="true">⚑</span> 질러야! 달린다!!</a>
       <button id="home" type="button" class="quiet" hidden>처음으로</button>
     </div>
   </header>
@@ -21,7 +21,7 @@
     <section id="landing" class="landing">
       <div class="hero">
         <div class="intro">
-          <h1>목소리<br><em>더비</em></h1>
+          <h1>질러야! <br><em>달린다!!</em></h1>
           <p>목소리가 클수록 더 빠르게. 내 말이 결승선을 가장 먼저 통과할 수 있을까요?</p>
           <fieldset class="mode-picker">
             <legend>경기 방식</legend>
@@ -47,7 +47,7 @@
 
     <section id="host" hidden>
       <div class="section-head">
-        <div><p class="eyebrow" id="board-mode">교사용 경기 화면</p><h1>더비 아레나</h1></div>
+        <div><p class="eyebrow" id="board-mode">교사용 경기 화면</p><h1>질러야! 달린다!!</h1></div>
         <div class="broadcast-buttons">
           <button id="fullscreen" type="button" class="quiet" hidden>전체화면</button>
         </div>
@@ -106,6 +106,17 @@
         <p id="join-notice">닉네임을 입력해 주세요.</p>
         <label for="nickname">내 닉네임</label>
         <input id="nickname" required maxlength="14" autocomplete="nickname" placeholder="예: 달려라 지우">
+        <fieldset id="horse-picker" class="horse-picker">
+          <legend>내 말 꾸미기</legend>
+          <canvas id="horse-preview" width="200" height="116" role="img" aria-label="갈색 코트와 라임색 안장 미리보기"></canvas>
+          <div class="horse-swatches">
+            <label style="--swatch:#d5f87a"><input type="radio" name="horse-skin" value="classic" checked><span>번개</span></label>
+            <label style="--swatch:#8feae1"><input type="radio" name="horse-skin" value="mint"><span>민트</span></label>
+            <label style="--swatch:#eea4f6"><input type="radio" name="horse-skin" value="berry"><span>베리</span></label>
+            <label style="--swatch:#ffbd70"><input type="radio" name="horse-skin" value="gold"><span>골드</span></label>
+          </div>
+          <p id="horse-pick-hint" hidden>팀 경기장에는 팀에서 가장 먼저 참가한 학생이 고른 말이 출전해요.</p>
+        </fieldset>
         <button id="join" class="primary" type="submit">게임 참가</button>
       </form>
       <section id="controller" class="card student-card" hidden>

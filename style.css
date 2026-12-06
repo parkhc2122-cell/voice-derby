@@ -167,6 +167,16 @@ input:not([type=range]) { width: 100%; min-width: 0; border: 1px solid #646e94; 
 .student-banner h1 { overflow-wrap: anywhere; }
 .student-card { margin-top: 12px; display: grid; gap: 11px; }
 .student-card .primary { min-height: 64px; font-size: 1.17rem; }
+.horse-picker { min-width: 0; margin: 3px 0 0; padding: 8px 9px 9px; border: 1px solid #49577d; border-radius: 12px; background: radial-gradient(ellipse at 50% 25%, #394564, #141c32 75%); }
+.horse-picker legend { padding-inline: 5px; font-weight: 850; }
+.horse-picker canvas { display: block; width: min(166px, 100%); height: auto; margin: 0 auto 2px; }
+.horse-swatches { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
+.horse-swatches label { position: relative; min-width: 0; cursor: pointer; }
+.horse-swatches input { position: absolute; opacity: 0; }
+.horse-swatches span { min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 1px; border: 1px solid #535f81; border-radius: 8px; background: #181f34; font-size: .8rem; }
+.horse-swatches span::before { content: ""; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--swatch); }
+.horse-swatches input:checked + span { border-color: var(--swatch); color: var(--swatch); background: #282e44; }
+.horse-swatches input:focus-visible + span { outline: 2px solid var(--swatch); outline-offset: 2px; }
 .student-meta, .cheer-meter > div, .sensitivity { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
 .cheer-horse { display: grid; place-items: center; height: 106px; background: radial-gradient(ellipse at center,#9b86fb55,transparent 72%); }
 .cheer-horse canvas { width: 176px; height: 102px; object-fit: contain; filter: drop-shadow(0 4px 7px #a7abff5c); }
@@ -188,6 +198,7 @@ input:not([type=range]) { width: 100%; min-width: 0; border: 1px solid #646e94; 
   .wrap { width:calc(100% - 22px); }
   main { padding-top:12px; }
   .hero { min-height:340px; grid-template-columns:minmax(0,1fr) minmax(90px,30%); border-radius:16px; padding:18px; }
+  .hero h1 { font-size: clamp(2.25rem,9vw,3.2rem); }
   .hero p { font-size:.94rem; margin-block:10px 14px; }
   .host-side { grid-template-columns:1fr; }
   .card { padding:11px; }

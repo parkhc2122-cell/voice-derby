@@ -112,6 +112,17 @@ function styleFor(index) {
   return byTeam[index % byTeam.length];
 }
 
+function pickedSkin() {
+  return document.querySelector('input[name="horse-skin"]:checked').value;
+}
+
+function previewHorse() {
+  const canvas = $("horse-preview");
+  const skin = pickedSkin();
+  canvas.setAttribute("aria-label", `${DERBY_SKINS[skin].label} 미리보기`);
+  drawDerbyHorse(canvas.getContext("2d"), DERBY_SKINS[skin].silk, 0, false, skin);
+}
+
 const trackViews = [];
 const studentHorse = { canvas: $("student-horse"), ctx: $("student-horse").getContext("2d"), phase: 0 };
 const visible = new WeakSet();
@@ -182,19 +193,20 @@ function paint(now) {
   const r = state.room;
   if (!r) return;
   const racing = r.phase === "race" && Date.parse(r.starts_at) <= Date.now();
-  const draw = (view, index, power) => {
+  const draw = (view, index, power, skin) => {
     const moving = racing && !reducedMotion.matches && power > .025 && r.finish[index] === null;
-    if (!moving && !view.moving && view.colorIndex === index) return;
+    if (!moving && !view.moving && view.colorIndex === index && view.skin === skin) return;
     view.moving = moving;
     view.colorIndex = index;
+    view.skin = skin;
     view.phase += (7 + 12 * power) * dt;
-    drawDerbyHorse(view.ctx, styleFor(index).color, view.phase, moving);
+    drawDerbyHorse(view.ctx, styleFor(index).color, view.phase, moving, skin);
   };
   if (state.view === "student" && state.player) {
     const index = state.player.team - 1;
-    draw(studentHorse, index, state.power);
+    draw(studentHorse, index, state.power, state.player.skin);
   } else {
-    trackViews.forEach((view, index) => { if (visible.has(view.canvas)) draw(view, index, r.power[index]); });
+    trackViews.forEach((view, index) => { if (visible.has(view.canvas)) draw(view, index, r.power[index], r.skins?.[index]); });
   }
 }
 requestAnimationFrame(paint);
@@ -336,6 +348,7 @@ function renderStudent(r, countdown) {
   const player = state.player;
   const team = r.mode === "team";
   showText($("student-mode"), team ? "팀전" : "개인전");
+  $("horse-pick-hint").hidden = !team;
   $("join").disabled = r.phase !== "lobby";
   $("join-notice").textContent = r.phase === "lobby" ?
     team ? "닉네임을 입력하면 팀이 자동으로 정해져요." : "닉네임을 입력하면 내 말이 출전해요." :
@@ -448,7 +461,9 @@ async function joinStudent(nickname) {
   $("join").disabled = true;
   notice("");
   try {
-    const players = await rpc("join", { p_code: state.room.code, p_secret: state.peerKey, p_nickname: nickname });
+    const players = await rpc("join", {
+      p_code: state.room.code, p_secret: state.peerKey, p_nickname: nickname, p_skin: pickedSkin(),
+    });
     state.player = players[0];
     storage("set", `voice-derby-name-${state.room.code}`, state.player.nickname);
     $("join-form").hidden = true;
@@ -679,6 +694,8 @@ $("join-form").addEventListener("submit", event => {
   event.preventDefault();
   void joinStudent($("nickname").value);
 });
+$("horse-picker").addEventListener("change", previewHorse);
+previewHorse();
 $("mic").addEventListener("click", toggleMic);
 window.addEventListener("pagehide", () => {
   stopMic();
