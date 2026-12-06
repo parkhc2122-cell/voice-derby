@@ -8,16 +8,13 @@ const byTeam = [
   { name: "구름", color: "#eea4f6", wash: "#493454" },
 ];
 const ROOM_PATTERN = /^[A-F0-9]{8}$/;
-const settings = window.DERBY_CONFIG;
-const database = settings?.url && settings?.key && window.supabase
-  ? window.supabase.createClient(settings.url, settings.key, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  }) : null;
+const PLAY_URL = "https://voice-derby-classroom.vercel.app/";
+const apiUrl = new URL("/api/room", location.hostname.endsWith(".github.io") || location.protocol === "file:" ? PLAY_URL : location.origin);
 const state = {
-  view: "landing", room: null, hostKey: null, player: null, peerKey: null, channel: null,
-  watchTimer: null, startPending: false, ticking: false, sending: false, connected: false,
+  view: "landing", room: null, hostKey: null, player: null, peerKey: null,
+  watchTimer: null, startPending: false, ticking: false, sending: false,
   demoTaps: [0,0,0,0], lastDemo: null, mic: null, micPending: null, power: 0, tap: 0,
-  lastSample: performance.now(), lastPulse: 0, notices: "",
+  lastSample: performance.now(), lastPulse: 0, lastTick: 0, lastSentPower: 0, notices: "",
   audio: null, sound: false, lastCue: "", previousLeader: -1, leadChangeAt: -Infinity, currentRound: null,
 };
 
@@ -69,6 +66,7 @@ function messageFor(error) {
     INVALID_NAME: "닉네임을 1~14자로 입력해 주세요.",
     INVALID_NAMES: "출전마 별명을 1~14자로 입력해 주세요.",
     INVALID_HOST: "이 방을 만든 브라우저에서 경기를 진행해 주세요.",
+    ROOM_BUSY: "여러 요청이 동시에 들어왔어요. 다시 시도해 주세요.",
     NEED_TEAMS: "2팀 이상 참가하면 출발할 수 있어요.",
     WAIT_NEXT_RACE: "경주 중이에요. 선생님이 다음 경기를 열면 참가할 수 있어요.",
     ROOM_FULL: "이 방은 최대 48명까지 참가할 수 있어요.",
@@ -89,20 +87,8 @@ function selectView(view) {
   notice("");
 }
 
-function setupNeeded() {
-  const message = "실시간 방을 열려면 Supabase 프로젝트 연결이 필요해요. 지금은 연습 경기를 열 수 있습니다.";
-  if (state.view === "landing") {
-    $("connection-note").textContent = message;
-    $("connection-note").hidden = false;
-  } else {
-    notice(message);
-  }
-}
-
 function roomUrl(code) {
-  const url = new URL(location.href);
-  url.search = "";
-  url.hash = "";
+  const url = new URL(location.hostname.endsWith(".github.io") || location.protocol === "file:" ? PLAY_URL : "./", location.href);
   url.searchParams.set("room", code);
   return url.href;
 }
@@ -312,9 +298,17 @@ function renderStudent(r, countdown) {
 }
 
 async function rpc(name, params) {
-  const { data, error } = await database.rpc(`voice_derby_${name}`, params);
-  if (error) throw error;
-  return Array.isArray(data) && name !== "join" ? data[0] : data;
+  return requestRoom(apiUrl, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ op: name, ...params }),
+  });
+}
+
+async function requestRoom(url, options) {
+  const response = await fetch(url, { ...options, cache: "no-store", signal: AbortSignal.timeout(12000) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
 }
 
 function applyRoom(room) {
@@ -330,39 +324,36 @@ function applyRoom(room) {
 }
 
 async function fetchRoom(code) {
-  const { data, error } = await database.from("voice_derby_rooms").select("*").eq("code", code).maybeSingle();
-  if (error) throw error;
-  if (!data) throw new Error("ROOM_MISSING");
-  return data;
+  const url = new URL(apiUrl);
+  url.searchParams.set("code", code);
+  return requestRoom(url);
 }
 
 function watchRoom(code) {
   const refresh = async () => {
+    if (state.room?.code !== code) return;
     try {
+      if ((state.view === "host" && state.room.phase === "race") || (state.view === "student" && state.sending)) return;
       applyRoom(await fetchRoom(code));
       if (state.notices === "연결이 끊겼어요. 다시 연결하는 중입니다.") notice("");
     } catch (error) {
       notice(error.message === "ROOM_MISSING" ? messageFor(error) : "연결이 끊겼어요. 다시 연결하는 중입니다.");
+    } finally {
+      state.watchTimer = setTimeout(refresh, state.room.phase === "race" ? 900 : 1450);
     }
   };
-  state.channel = database.channel(`derby-${code}`)
-    .on("postgres_changes", { event: "UPDATE", schema: "public", table: "voice_derby_rooms", filter: `code=eq.${code}` },
-      payload => applyRoom(payload.new)).subscribe(status => {
-      state.connected = status === "SUBSCRIBED";
-      if (state.connected) void refresh();
-    });
-  state.watchTimer = setInterval(refresh, 2600);
+  state.watchTimer = setTimeout(refresh, 400);
 }
 
 async function createRoom() {
-  if (!database) return setupNeeded();
   const button = $("create");
   button.disabled = true;
   button.textContent = "방 여는 중…";
   $("connection-note").hidden = true;
   try {
     state.hostKey = keyFor("voice-derby-host");
-    state.room = await rpc("create", { p_secret: state.hostKey });
+    state.room = await rpc("create", { p_secret: state.hostKey, p_code: storage("get", "voice-derby-room") });
+    storage("set", "voice-derby-room", state.room.code);
     selectView("host");
     trackViews.forEach((view, index) => { view.input.value = state.room.names[index]; });
     showInvite(state.room.code);
@@ -380,7 +371,6 @@ async function createRoom() {
 async function openStudent(code) {
   selectView("student");
   $("join").disabled = true;
-  if (!database) return setupNeeded();
   try {
     state.room = await fetchRoom(code);
     state.peerKey = keyFor(`voice-derby-student-${code}`);
@@ -526,10 +516,13 @@ function sample() {
   $("volume-text").textContent = `${Math.round(state.power * 100)}%`;
   $("controller").classList.toggle("cheering", state.power > .2);
   const room = state.room;
-  if (room.phase !== "race" || Date.parse(room.starts_at) > Date.now() || state.sending || now - state.lastPulse < 380) return;
+  if (room.phase !== "race" || state.sending || now - state.lastPulse < 1250) return;
+  const power = state.power < .035 ? 0 : state.power;
+  if (!power && !state.lastSentPower) return;
   state.sending = true;
   state.lastPulse = now;
-  void rpc("pulse", { p_code: room.code, p_secret: state.peerKey, p_round: room.round, p_power: state.power })
+  void rpc("pulse", { p_code: room.code, p_secret: state.peerKey, p_round: room.round, p_power: power })
+    .then(updated => { state.lastSentPower = power; applyRoom(updated); })
     .catch(() => {}).finally(() => { state.sending = false; });
 }
 
@@ -544,12 +537,15 @@ setInterval(async () => {
     runDemo(now, dt);
   }
   if (r.phase === "race") render();
-  if (state.view !== "host" || r.phase !== "race" || Date.parse(r.starts_at) > Date.now() || state.ticking || state.startPending) return;
+  if (state.view !== "host" || r.phase !== "race" || state.ticking || state.startPending ||
+      performance.now() - state.lastTick < 850) return;
   state.ticking = true;
+  state.lastTick = performance.now();
   try {
     applyRoom(await rpc("host", { p_code: r.code, p_secret: state.hostKey, p_action: "tick" }));
+    if (state.notices === "연결이 끊겼어요. 다시 연결하는 중입니다.") notice("");
   } catch {
-    // Scoreboard polling will signal a persistent connection problem.
+    notice("연결이 끊겼어요. 다시 연결하는 중입니다.");
   } finally {
     state.ticking = false;
   }
@@ -612,8 +608,7 @@ $("mic").addEventListener("click", toggleMic);
 $("tap").addEventListener("click", () => { state.tap = Math.min(1, state.tap + .28); });
 window.addEventListener("pagehide", () => {
   stopMic();
-  clearInterval(state.watchTimer);
-  if (state.channel) void database.removeChannel(state.channel);
+  clearTimeout(state.watchTimer);
 });
 const logo = document.querySelector(".mascot img");
 if (logo.complete && logo.naturalWidth) logo.parentElement.classList.add("ready");
