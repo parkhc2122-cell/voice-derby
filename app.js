@@ -1,0 +1,498 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const byTeam = [
+  { name: "번개", color: "#6241bf", wash: "#ebe2ff" },
+  { name: "바람", color: "#08776c", wash: "#cff4e8" },
+  { name: "샛별", color: "#a54418", wash: "#ffe7c2" },
+  { name: "구름", color: "#ad3771", wash: "#ffe1f3" },
+];
+const ROOM_PATTERN = /^[A-F0-9]{8}$/;
+const settings = window.DERBY_CONFIG;
+const database = settings?.url && settings?.key && window.supabase
+  ? window.supabase.createClient(settings.url, settings.key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  }) : null;
+const state = {
+  view: "landing", room: null, hostKey: null, player: null, peerKey: null, channel: null,
+  watchTimer: null, startPending: false, ticking: false, sending: false, connected: false,
+  demoTaps: [0,0,0,0], lastDemo: null, mic: null, micPending: null, power: 0, tap: 0,
+  lastSample: performance.now(), lastPulse: 0, notices: "",
+};
+
+function node(tag, className, text) {
+  const result = document.createElement(tag);
+  if (className) result.className = className;
+  if (text !== undefined) result.textContent = text;
+  return result;
+}
+
+function colorize(container, team) {
+  container.style.setProperty("--team", team.color);
+  container.style.setProperty("--wash", team.wash);
+}
+
+function clamp(value) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function storage(action, key, value) {
+  try {
+    return action === "get" ? sessionStorage.getItem(key) : sessionStorage.setItem(key, value);
+  } catch {
+    return null;
+  }
+}
+
+function keyFor(name) {
+  const key = storage("get", name) || crypto.randomUUID();
+  storage("set", name, key);
+  return key;
+}
+
+function notice(message) {
+  state.notices = message;
+  $("notice").textContent = message;
+  $("notice").hidden = !message;
+}
+
+function messageFor(error) {
+  const errorText = String(error?.message ?? error);
+  const messages = {
+    ROOM_MISSING: "방을 찾을 수 없어요. 선생님 화면의 QR이나 방 코드를 다시 확인해 주세요.",
+    NAME_IN_USE: "이미 쓰고 있는 닉네임이에요. 다른 닉네임을 입력해 주세요.",
+    INVALID_NAME: "닉네임을 1~14자로 입력해 주세요.",
+    INVALID_NAMES: "출전마 별명을 1~14자로 입력해 주세요.",
+    INVALID_HOST: "이 방을 만든 브라우저에서 경기를 진행해 주세요.",
+    NEED_TEAMS: "2팀 이상 참가하면 출발할 수 있어요.",
+    WAIT_NEXT_RACE: "경주 중이에요. 선생님이 다음 경기를 열면 참가할 수 있어요.",
+    ROOM_FULL: "이 방은 최대 48명까지 참가할 수 있어요.",
+  };
+  for (const [code, message] of Object.entries(messages)) {
+    if (errorText.includes(code)) return message;
+  }
+  return "연결 상태를 확인하고 다시 시도해 주세요.";
+}
+
+function selectView(view) {
+  state.view = view;
+  $("landing").hidden = view !== "landing";
+  $("host").hidden = view !== "host" && view !== "demo";
+  $("student").hidden = view !== "student";
+  $("home").hidden = view === "landing";
+  $("invite").hidden = view === "demo";
+  notice("");
+}
+
+function setupNeeded() {
+  notice("실시간 방은 Supabase 연결 후 열 수 있어요. 연습 경기는 바로 시작할 수 있습니다.");
+}
+
+function roomUrl(code) {
+  const url = new URL(location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set("room", code);
+  return url.href;
+}
+
+function showInvite(code) {
+  const generator = window.qrcode(0, "M");
+  generator.addData(roomUrl(code), "Byte");
+  generator.make();
+  const qr = node("img");
+  qr.src = generator.createDataURL(5, 20);
+  qr.alt = `방 ${code} 참가 QR 코드`;
+  $("qr").replaceChildren(qr);
+  $("invite-code").textContent = code;
+}
+
+const trackViews = byTeam.map((team, index) => {
+  const lane = node("div", "lane");
+  colorize(lane, team);
+  const runner = node("div", "runner");
+  const name = node("strong", "", team.name);
+  runner.append(name, node("span", "horse-picture", "🏇"));
+  runner.lastElementChild.setAttribute("aria-hidden", "true");
+  lane.append(node("span", "lane-badge", index + 1), runner);
+  $("lanes").append(lane);
+  const row = node("div", "team");
+  colorize(row, team);
+  const input = node("input");
+  input.value = team.name;
+  input.maxLength = 14;
+  input.setAttribute("aria-label", `${index + 1}팀 말 별명`);
+  input.addEventListener("input", () => { name.textContent = input.value.trim() || team.name; });
+  const count = node("span", "", "0명");
+  const boost = node("button", "secondary", "응원");
+  boost.type = "button";
+  boost.hidden = true;
+  boost.addEventListener("click", () => { state.demoTaps[index] = Math.min(1, state.demoTaps[index] + .28); });
+  const progress = node("progress");
+  progress.max = 1;
+  progress.value = 0;
+  progress.setAttribute("aria-label", `${index + 1}팀 응원 힘`);
+  row.append(input, count, progress);
+  $("teams").append(row);
+  return { lane, runner, name, input, count, row, boost, progress };
+});
+
+function order(room) {
+  return room.finish.map((seconds, index) => ({ seconds, index }))
+    .filter(entry => Number.isFinite(entry.seconds))
+    .sort((a, b) => a.seconds - b.seconds || a.index - b.index);
+}
+
+function position(results, seconds) {
+  return results.findIndex(entry => Math.abs(entry.seconds - seconds) < .005) + 1;
+}
+
+function render() {
+  const r = state.room;
+  if (!r) return;
+  const demo = state.view === "demo";
+  const countdown = r.phase === "race" ? Math.ceil((Date.parse(r.starts_at) - Date.now()) / 1000) : 0;
+  if (state.view === "student") {
+    renderStudent(r, countdown);
+    return;
+  }
+  $("board-mode").textContent = demo ? "연습 경기" : "교사용 경기 화면";
+  const total = r.counts.reduce((sum, count) => sum + count, 0);
+  const enough = r.counts.filter(count => count > 0).length >= 2;
+  const results = order(r);
+  $("head-count").textContent = demo ? "응원 버튼으로 가속" : `${total}명 참가`;
+  $("phase").textContent = r.phase === "done" ? "결승 도착" : countdown > 0 ? "출발 준비" : r.phase === "race" ? "경주 중" : "참가 대기";
+  $("countdown").hidden = countdown <= 0;
+  if (countdown > 0) $("countdown").textContent = countdown;
+  $("lanes").classList.toggle("running", r.phase === "race" && countdown <= 0);
+  $("start").disabled = r.phase !== "lobby" || !enough || state.startPending;
+  $("start").hidden = r.phase !== "lobby";
+  $("reset").hidden = r.phase === "lobby";
+  $("reset").textContent = r.phase === "done" ? "다음 경기" : "경기 중단";
+  $("reset").disabled = state.startPending;
+  $("host-hint").textContent = demo ? "각 팀의 응원 버튼을 여러 번 눌러 보세요." : enough ? "학생들이 준비되면 출발하세요." : "2팀 이상 참가하면 출발할 수 있어요.";
+  trackViews.forEach((view, index) => {
+    view.lane.classList.toggle("empty", r.counts[index] === 0);
+    view.runner.classList.toggle("finished", r.finish[index] !== null || r.counts[index] === 0);
+    view.runner.style.setProperty("--position", r.distance[index] / 200);
+    view.name.textContent = r.phase === "lobby" ? view.input.value.trim() || r.names[index] : r.names[index];
+    view.input.disabled = r.phase !== "lobby";
+    view.count.textContent = `${r.counts[index]}명`;
+    view.count.hidden = demo;
+    view.boost.hidden = !demo;
+    if (demo && !view.boost.isConnected) view.row.insertBefore(view.boost, view.progress);
+    view.progress.value = r.power[index];
+  });
+  if (r.phase === "done" && $("podium").hidden) {
+    $("podium").replaceChildren(...results.map(entry => {
+      const li = node("li");
+      colorize(li, byTeam[entry.index]);
+      li.append(node("span", "", `${position(results, entry.seconds)}위 ${r.names[entry.index]}`),
+        node("time", "", `${entry.seconds.toFixed(2)}초`));
+      return li;
+    }));
+  }
+  $("podium").hidden = r.phase !== "done";
+}
+
+function renderStudent(r, countdown) {
+  const player = state.player;
+  $("join").disabled = r.phase !== "lobby";
+  $("join-notice").textContent = r.phase === "lobby" ? "닉네임을 입력하면 팀이 자동으로 정해져요." : "선생님이 다음 경기를 열면 참가할 수 있어요.";
+  if (!player) return;
+  const index = player.team - 1;
+  const myDistance = Math.floor(r.distance[index]);
+  $("student-title").textContent = `${r.names[index]} 팀`;
+  $("my-name").textContent = player.nickname;
+  $("my-progress-label").textContent = `우리 말 ${myDistance} / 200m`;
+  $("my-progress").value = myDistance;
+  let phase = "출발 대기";
+  if (r.phase === "race") phase = countdown > 0 ? `${countdown}초 후 출발` : "응원 시작!";
+  if (r.phase === "done") phase = `경기 종료 · ${position(order(r), r.finish[index])}위`;
+  $("my-phase").textContent = phase;
+  $("mic").disabled = r.phase === "done";
+  $("tap").disabled = r.phase === "done";
+}
+
+async function rpc(name, params) {
+  const { data, error } = await database.rpc(`voice_derby_${name}`, params);
+  if (error) throw error;
+  return Array.isArray(data) && name !== "join" ? data[0] : data;
+}
+
+function applyRoom(room) {
+  if (!room || room.code !== state.room?.code || Number(room.revision) <= Number(state.room.revision)) return;
+  room.finish = room.finish.map(value => value !== null && Number.isFinite(Number(value)) ? Number(value) : null);
+  const oldPhase = state.room.phase;
+  state.room = room;
+  if (oldPhase !== room.phase && room.phase !== "race") {
+    state.tap = 0;
+    if (room.phase === "done" || oldPhase === "race") stopMic();
+  }
+  render();
+}
+
+async function fetchRoom(code) {
+  const { data, error } = await database.from("voice_derby_rooms").select("*").eq("code", code).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("ROOM_MISSING");
+  return data;
+}
+
+function watchRoom(code) {
+  const refresh = async () => {
+    try {
+      applyRoom(await fetchRoom(code));
+      if (state.notices === "연결이 끊겼어요. 다시 연결하는 중입니다.") notice("");
+    } catch (error) {
+      notice(error.message === "ROOM_MISSING" ? messageFor(error) : "연결이 끊겼어요. 다시 연결하는 중입니다.");
+    }
+  };
+  state.channel = database.channel(`derby-${code}`)
+    .on("postgres_changes", { event: "UPDATE", schema: "public", table: "voice_derby_rooms", filter: `code=eq.${code}` },
+      payload => applyRoom(payload.new)).subscribe(status => {
+      state.connected = status === "SUBSCRIBED";
+      if (state.connected) void refresh();
+    });
+  state.watchTimer = setInterval(refresh, 2600);
+}
+
+async function createRoom() {
+  if (!database) return setupNeeded();
+  const button = $("create");
+  button.disabled = true;
+  try {
+    state.hostKey = keyFor("voice-derby-host");
+    state.room = await rpc("create", { p_secret: state.hostKey });
+    selectView("host");
+    trackViews.forEach((view, index) => { view.input.value = state.room.names[index]; });
+    showInvite(state.room.code);
+    watchRoom(state.room.code);
+    render();
+  } catch (error) {
+    notice(messageFor(error));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openStudent(code) {
+  selectView("student");
+  $("join").disabled = true;
+  if (!database) return setupNeeded();
+  try {
+    state.room = await fetchRoom(code);
+    state.peerKey = keyFor(`voice-derby-student-${code}`);
+    const savedName = storage("get", `voice-derby-name-${code}`);
+    if (savedName) await joinStudent(savedName);
+    watchRoom(code);
+    render();
+  } catch (error) {
+    notice(messageFor(error));
+  }
+}
+
+async function joinStudent(nickname) {
+  if (!state.room || !state.peerKey) return;
+  $("join").disabled = true;
+  notice("");
+  try {
+    const players = await rpc("join", { p_code: state.room.code, p_secret: state.peerKey, p_nickname: nickname });
+    state.player = players[0];
+    storage("set", `voice-derby-name-${state.room.code}`, state.player.nickname);
+    $("join-form").hidden = true;
+    $("controller").hidden = false;
+    render();
+  } catch (error) {
+    notice(messageFor(error));
+  } finally {
+    $("join").disabled = state.room.phase !== "lobby";
+  }
+}
+
+async function hostAction(action) {
+  if (state.startPending || (action === "start" && state.room.phase !== "lobby")) return;
+  state.startPending = true;
+  render();
+  try {
+    notice("");
+    const params = { p_code: state.room.code, p_secret: state.hostKey, p_action: action };
+    if (action === "start") params.p_names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
+    applyRoom(await rpc("host", params));
+  } catch (error) {
+    notice(messageFor(error));
+  } finally {
+    state.startPending = false;
+    render();
+  }
+}
+
+function makeDemo() {
+  selectView("demo");
+  state.room = {
+    code: "DEMO", phase: "lobby", round: 0, starts_at: null,
+    names: byTeam.map(team => team.name), counts: [1,1,1,1],
+    power: [0,0,0,0], distance: [0,0,0,0], finish: [null,null,null,null],
+  };
+  state.demoTaps.fill(0);
+  render();
+}
+
+function runDemo(now, dt) {
+  const r = state.room;
+  if (r.phase !== "race" || Date.parse(r.starts_at) > now) return;
+  const elapsed = Math.max(0, (now - Date.parse(r.starts_at)) / 1000);
+  state.demoTaps.forEach((tap, index) => {
+    state.demoTaps[index] = Math.max(0, tap - dt * .68);
+    r.power[index] = Math.max(state.demoTaps[index], .16 + .11 * Math.sin(elapsed * 1.3 + index * 2));
+    if (r.finish[index] !== null) return;
+    const speed = 8 + 14 * r.power[index];
+    const remaining = 200 - r.distance[index];
+    if (remaining <= speed * dt) r.finish[index] = Math.max(0, elapsed - dt + remaining / speed);
+    r.distance[index] = Math.min(200, r.distance[index] + speed * dt);
+  });
+  if (r.finish.every(value => value !== null)) r.phase = "done";
+}
+
+function halt(source) {
+  source?.stream?.getTracks().forEach(track => track.stop());
+  if (source?.context && source.context.state !== "closed") void source.context.close().catch(() => {});
+}
+
+function stopMic(message = "마이크에 말하거나 응원 버튼을 반복해서 눌러 주세요.") {
+  halt(state.mic);
+  halt(state.micPending);
+  state.mic = null;
+  state.micPending = null;
+  $("mic").textContent = "마이크 켜기";
+  $("student-hint").textContent = message;
+}
+
+async function toggleMic() {
+  if (state.mic || state.micPending) return stopMic();
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !Context) {
+    return stopMic("마이크를 사용할 수 없어요. 아래 응원 버튼으로 참가해 주세요.");
+  }
+  const request = {};
+  state.micPending = request;
+  $("mic").textContent = "연결 취소";
+  try {
+    request.context = new Context();
+    const resume = request.context.resume().catch(() => {});
+    request.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+    });
+    await resume;
+    if (state.micPending !== request) return halt(request);
+    if (request.context.state !== "running") throw new Error("inactive microphone");
+    const analyser = request.context.createAnalyser();
+    analyser.fftSize = 1024;
+    const source = request.context.createMediaStreamSource(request.stream);
+    source.connect(analyser);
+    state.mic = { ...request, analyser, source, samples: new Float32Array(analyser.fftSize) };
+    for (const track of request.stream.getAudioTracks()) {
+      track.addEventListener("ended", () => {
+        if (state.mic?.stream === request.stream) stopMic("마이크 연결이 끊겼어요. 다시 켜 주세요.");
+      });
+    }
+    state.micPending = null;
+    $("mic").textContent = "마이크 끄기";
+    $("student-hint").textContent = "게이지가 너무 낮거나 높으면 감도를 조절해 보세요.";
+  } catch {
+    if (state.micPending === request) stopMic("마이크 권한을 확인하거나 응원 버튼을 눌러 주세요.");
+  }
+}
+
+function sample() {
+  const now = performance.now();
+  const dt = Math.min(.3, (now - state.lastSample) / 1000);
+  state.lastSample = now;
+  if (state.view !== "student" || !state.player) return;
+  let volume = 0;
+  if (state.mic) {
+    const { analyser, samples } = state.mic;
+    analyser.getFloatTimeDomainData(samples);
+    let energy = 0;
+    for (const value of samples) energy += value * value;
+    volume = clamp((Math.sqrt(energy / samples.length) - .003) * 6 * 2 ** (Number($("sensitivity").value) / 25));
+  }
+  state.tap = Math.max(0, state.tap - dt * .65);
+  const target = Math.max(volume, state.tap);
+  state.power += (target - state.power) * (1 - Math.exp(-dt * (target > state.power ? 15 : 6)));
+  $("volume").value = state.power;
+  $("volume-text").textContent = `${Math.round(state.power * 100)}%`;
+  const room = state.room;
+  if (room.phase !== "race" || Date.parse(room.starts_at) > Date.now() || state.sending || now - state.lastPulse < 380) return;
+  state.sending = true;
+  state.lastPulse = now;
+  void rpc("pulse", { p_code: room.code, p_secret: state.peerKey, p_round: room.round, p_power: state.power })
+    .catch(() => {}).finally(() => { state.sending = false; });
+}
+
+setInterval(sample, 45);
+setInterval(async () => {
+  const r = state.room;
+  if (!r) return;
+  if (state.view === "demo" && r.phase === "race") {
+    const now = Date.now();
+    const dt = Math.min(.35, Math.max(0, (now - (state.lastDemo ?? now)) / 1000));
+    state.lastDemo = now;
+    runDemo(now, dt);
+  }
+  if (r.phase === "race") render();
+  if (state.view !== "host" || r.phase !== "race" || Date.parse(r.starts_at) > Date.now() || state.ticking || state.startPending) return;
+  state.ticking = true;
+  try {
+    applyRoom(await rpc("host", { p_code: r.code, p_secret: state.hostKey, p_action: "tick" }));
+  } catch {
+    // Scoreboard polling will signal a persistent connection problem.
+  } finally {
+    state.ticking = false;
+  }
+}, 250);
+
+$("create").addEventListener("click", createRoom);
+$("demo").addEventListener("click", makeDemo);
+$("home").addEventListener("click", () => { location.href = new URL(location.pathname, location.href).href; });
+$("start").addEventListener("click", () => {
+  if (state.view !== "demo") return void hostAction("start");
+  state.room.phase = "race";
+  state.room.names = trackViews.map((view, index) => view.input.value.trim() || byTeam[index].name);
+  state.room.starts_at = new Date(Date.now() + 3000).toISOString();
+  state.lastDemo = Date.now();
+  render();
+});
+$("reset").addEventListener("click", () => state.view === "demo" ? makeDemo() : void hostAction("reset"));
+$("copy").addEventListener("click", async () => {
+  const url = roomUrl(state.room.code);
+  try {
+    await navigator.clipboard.writeText(url);
+    notice("참가 링크를 복사했어요.");
+  } catch {
+    notice(`참가 링크 ${url}`);
+  }
+});
+$("code-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const code = $("room-code").value.trim().toUpperCase();
+  if (ROOM_PATTERN.test(code)) location.href = roomUrl(code);
+  else notice("방 코드 8자리를 확인해 주세요.");
+});
+$("join-form").addEventListener("submit", event => {
+  event.preventDefault();
+  void joinStudent($("nickname").value);
+});
+$("mic").addEventListener("click", toggleMic);
+$("tap").addEventListener("click", () => { state.tap = Math.min(1, state.tap + .28); });
+window.addEventListener("pagehide", () => {
+  stopMic();
+  clearInterval(state.watchTimer);
+  if (state.channel) void database.removeChannel(state.channel);
+});
+const logo = document.querySelector(".mascot img");
+if (logo.complete && logo.naturalWidth) logo.parentElement.classList.add("ready");
+else logo.addEventListener("load", () => logo.parentElement.classList.add("ready"));
+const route = new URL(location.href).searchParams.get("room")?.trim().toUpperCase();
+if (route && ROOM_PATTERN.test(route)) void openStudent(route);
+else if (route) notice("방 코드 8자리를 확인해 주세요.");
